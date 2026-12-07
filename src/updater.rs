@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-const REPO: &str = "BlueOcean223/agy-statusline";
+const REPO: &str = "Caph-dev/agy-statusline";
 const UPSTREAM_DATA_REPO: &str = "ncdeng/agy-zh-pack";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);

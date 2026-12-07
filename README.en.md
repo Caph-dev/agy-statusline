@@ -8,8 +8,8 @@
 
 Live in-page statusline · Usage analytics & per-call drill-down · 8 light/dark themes · Optional Chinese UI · Verified self-updates
 
-[![Release](https://img.shields.io/github/v/release/BlueOcean223/agy-statusline?label=Release)](https://github.com/BlueOcean223/agy-statusline/releases/latest)
-[![License](https://img.shields.io/github/license/BlueOcean223/agy-statusline)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Caph-dev/agy-statusline?label=Release)](https://github.com/Caph-dev/agy-statusline/releases/latest)
+[![License](https://img.shields.io/github/license/Caph-dev/agy-statusline)](LICENSE)
 ![macOS](https://img.shields.io/badge/platform-macOS%20Universal-555555)
 ![Windows](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
 
@@ -38,7 +38,7 @@ Live in-page statusline · Usage analytics & per-call drill-down · 8 light/dark
 
 ## Installation
 
-Download the archive for your platform from [Releases](https://github.com/BlueOcean223/agy-statusline/releases/latest) and extract the `agy-statusline/` folder into Antigravity's plugins directory. Antigravity loads it automatically:
+Download the archive for your platform from [Releases](https://github.com/Caph-dev/agy-statusline/releases/latest) and extract the `agy-statusline/` folder into Antigravity's plugins directory. Antigravity loads it automatically:
 
 | Platform | Package | Plugin Directory |
 |---|---|---|

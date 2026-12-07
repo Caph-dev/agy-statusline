@@ -8,8 +8,8 @@
 
 输入框上方实时状态栏 · 侧边栏用量看板与调用明细 · 8 套明暗主题 · 可选中文界面 · 一键校验自更新
 
-[![Release](https://img.shields.io/github/v/release/BlueOcean223/agy-statusline?label=Release)](https://github.com/BlueOcean223/agy-statusline/releases/latest)
-[![License](https://img.shields.io/github/license/BlueOcean223/agy-statusline)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Caph-dev/agy-statusline?label=Release)](https://github.com/Caph-dev/agy-statusline/releases/latest)
+[![License](https://img.shields.io/github/license/Caph-dev/agy-statusline)](LICENSE)
 ![macOS](https://img.shields.io/badge/platform-macOS%20Universal-555555)
 ![Windows](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
 
@@ -38,7 +38,7 @@
 
 ## 快速安装
 
-从 [Releases](https://github.com/BlueOcean223/agy-statusline/releases/latest) 下载对应平台的压缩包，解压出 `agy-statusline/` 文件夹放入 Antigravity 插件目录，Antigravity 会自动加载：
+从 [Releases](https://github.com/Caph-dev/agy-statusline/releases/latest) 下载对应平台的压缩包，解压出 `agy-statusline/` 文件夹放入 Antigravity 插件目录，Antigravity 会自动加载：
 
 | 平台 | 安装包 | 插件目录 |
 |---|---|---|
