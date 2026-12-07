@@ -25,7 +25,17 @@
   let data = null;
   let paneIds = [];
   let timer = 0;
+  let observer = null;
+  let obsFrame = 0;
+  let trackedBoxes = [];
+  let lastNotifiedPanes = '';
+  let lastPathname = location.pathname;
   const costlySeen = new Map();
+  const viewCache = new Map();
+  const pendingSince = new Map();
+  let pendingTimer = 0;
+  const COLD_SWITCH_GRACE_MS = 160;
+  const VIEW_CACHE_MAX = 64;
 
   const fmtIdle = (ms) => {
     const n = Math.max(0, Number(ms) || 0);
@@ -189,7 +199,7 @@
       m.append(fill);
       return m;
     }
-    if (look.bars === 'ring') return ringEl(frac, 'meter ring');
+    if (look.bars === 'ring') return ringEl(frac, 'meter dial');
     const box = el('span', 'cells');
     const on = Math.round(frac * 10);
     for (let i = 0; i < 10; i++) box.append(el('i', i < on ? 'on' : ''));
@@ -543,10 +553,11 @@
     return g;
   };
 
-  // Wraps trailing status pills (`running` / subagent state) in a zero-basis flex slot so their
-  // skin margin/padding never forces an extra line wrap in narrow panes.
+  // Wraps only the invisible idle `running` placeholder in a zero-basis flex slot so it reserves
+  // space when there is room on the line without forcing an empty wrapped line in narrow panes.
+  // Visible `running` and subagent state pills wrap normally so they are never clipped.
   const fillSlot = (node) => {
-    if (!node || !node.classList || (!node.classList.contains('k-run') && !node.classList.contains('sst'))) return node;
+    if (!node || !node.classList || !(node.classList.contains('k-run') && node.classList.contains('idle'))) return node;
     const f = el('span', 'fill');
     f.append(node);
     return f;
@@ -624,11 +635,12 @@
 
   const build = (paneId, box, look, optsExtra) => {
     const previewCompact = !!(optsExtra && optsExtra.compactCard);
+    const useCache = !(optsExtra && optsExtra.noCache);
     if (!data) return [line([seg('muted', null, ['waiting for agy-statusline sidecar…'])])];
     const o = data.opts || {};
     const sg = o.seg || {};
     const on = (k) => sg[k] !== false;
-    const v = paneId && data.views ? data.views[paneId] : null;
+    const v = (paneId && data.views && data.views[paneId]) || (useCache && paneId ? viewCache.get(paneId) : null);
     const git = v && on('git') ? gitSeg(v.git, v.workspace, look) : null;
     if (!v || !v.main || !v.main.calls) {
       const items = [];
@@ -720,11 +732,11 @@
   style.id = BAR + '-style';
   style.textContent = `
 ${PAL_CSS}
-.${BAR}{display:flex;flex-direction:column;gap:2px;padding:0 .9rem .35rem;
+.${BAR}{display:flex;flex-direction:column;gap:2px;padding:0 .9rem .35rem;box-sizing:border-box;max-width:100%;min-width:0;
  font-family:"Google Sans Code","JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,"PingFang SC",monospace;
  font-size:12px;line-height:1.65;font-weight:500;font-variant-numeric:tabular-nums;color:var(--k-muted);cursor:default;user-select:text}
 .${BAR}[hidden]{display:none}
-.${BAR} .ln{display:flex;flex-wrap:wrap;align-items:center;row-gap:2px;margin-left:-1.6em;clip-path:inset(-6px -6px -6px 1.6em)}
+.${BAR} .ln{display:flex;flex-wrap:wrap;align-items:center;row-gap:2px;min-width:0;margin-left:-1.6em;clip-path:inset(-6px -6px -6px 1.6em)}
 .${BAR} .ln.sub{margin-left:-.5em;font-size:11.5px}
 .${BAR} .seg{display:inline-flex;align-items:center;white-space:nowrap;color:var(--kc);margin-left:1.6em;position:relative}
 .${BAR} .seg::before{content:"|";color:var(--sep);position:absolute;left:-1.05em;top:0;bottom:0;display:flex;align-items:center;font-weight:400}
@@ -750,8 +762,8 @@ ${PAL_CSS}
 .${BAR} .cells i.on{background:var(--kc)}
 .${BAR} .meter.thin{display:inline-block;width:32px;height:5px;border-radius:3px;background:var(--cell-off);overflow:hidden;margin-right:.22em}
 .${BAR} .meter.thin i{display:block;height:100%;border-radius:3px;background:var(--kc)}
-.${BAR} .meter.ring{display:inline-flex;width:13px;height:13px;margin-right:.18em}
-.${BAR} .meter.ring svg,.${BAR} .gauge svg{width:100%;height:100%;display:block;transform:rotate(-90deg)}
+.${BAR} .meter.dial{display:inline-flex;width:13px;height:13px;margin-right:.18em;box-shadow:none;border:0;outline:0}
+.${BAR} .meter.dial svg,.${BAR} .gauge svg{width:100%;height:100%;display:block;transform:rotate(-90deg)}
 .${BAR} .trk{fill:none;stroke:var(--cell-off);stroke-width:3.6}
 .${BAR} .arc{fill:none;stroke:var(--kc);stroke-width:3.6;stroke-linecap:round}
 .${BAR} .pulse{width:7px;height:7px;border-radius:50%;background:var(--kc);margin-right:.42em;animation:agyBarPulse 1.2s ease-in-out infinite}
@@ -820,24 +832,125 @@ ${PAL_CSS}
     });
   };
 
+  const notifyPanes = () => {
+    if (typeof window.__agyBarPanes !== 'function') return;
+    const key = paneIds.join(',');
+    if (key === lastNotifiedPanes) return;
+    lastNotifiedPanes = key;
+    try { window.__agyBarPanes(JSON.stringify(paneIds)); } catch (e) {}
+  };
+
+  const cacheViews = (payload) => {
+    const views = payload && payload.views;
+    if (!views) return;
+    for (const [id, v] of Object.entries(views)) {
+      if (!id || !v) continue;
+      if (viewCache.has(id)) viewCache.delete(id);
+      viewCache.set(id, v);
+      pendingSince.delete(id);
+    }
+    if (!pendingSince.size && pendingTimer) {
+      clearTimeout(pendingTimer);
+      pendingTimer = 0;
+    }
+    while (viewCache.size > VIEW_CACHE_MAX) {
+      viewCache.delete(viewCache.keys().next().value);
+    }
+  };
+
+  const schedulePendingFallback = (delayMs) => {
+    if (pendingTimer) return;
+    pendingTimer = setTimeout(() => {
+      pendingTimer = 0;
+      render(true);
+    }, Math.max(16, delayMs));
+  };
+
   const render = (force) => {
     if (!document.body) return;
     if (!style.isConnected) (document.head || document.documentElement).appendChild(style);
+    lastPathname = location.pathname;
     const dark = isDark();
     const enabled = !data || !data.opts || data.opts.enabled !== false;
     const look = normLook(data && data.opts && data.opts.look);
     const list = bars();
+    trackedBoxes = list.map((x) => x.box);
     paneIds = [...new Set(list.map((x) => x.id).filter(Boolean))].sort();
+    notifyPanes();
+    const now = Date.now();
     for (const { bar, box, id } of list) {
       bar.hidden = !enabled;
       applyLookAttrs(bar, look, dark);
+      const hasView = !!(id && ((data && data.views && data.views[id]) || viewCache.has(id)));
+      if (id && data && !hasView) {
+        let first = pendingSince.get(id);
+        if (first == null) {
+          first = now;
+          pendingSince.set(id, first);
+        }
+        const remain = COLD_SWITCH_GRACE_MS - (now - first);
+        if (remain > 0) {
+          if (bar._for !== id && bar.childElementCount) bar.replaceChildren();
+          bar._fresh = true;
+          bar._for = id;
+          schedulePendingFallback(remain);
+          continue;
+        }
+      } else if (id) {
+        pendingSince.delete(id);
+      }
       if (!force && !bar._fresh && bar._for === id) continue;
       bar._fresh = false;
       bar._for = id;
       bar.replaceChildren(...build(id, box, look, null));
       alignCols(bar);
     }
+    for (const id of [...pendingSince.keys()]) {
+      if (!paneIds.includes(id)) pendingSince.delete(id);
+    }
     tipAfterRender();
+  };
+
+  const scheduleObsRender = () => {
+    if (obsFrame) return;
+    obsFrame = requestAnimationFrame(() => {
+      obsFrame = 0;
+      render(false);
+    });
+  };
+
+  const startObserver = () => {
+    if (observer || typeof MutationObserver !== 'function' || !document.body) return;
+    if (document.getElementById('panel-overview')) return;
+    observer = new MutationObserver((muts) => {
+      if (obsFrame) return;
+      if (location.pathname !== lastPathname || trackedBoxes.some((b) => !b.isConnected)) {
+        scheduleObsRender();
+        return;
+      }
+      for (const m of muts) {
+        if (m.type === 'attributes') {
+          scheduleObsRender();
+          return;
+        }
+        const t = m.target;
+        if (t && t.closest && (t.closest('.' + BAR) || t.closest('.' + TIP))) continue;
+        for (const n of m.addedNodes) {
+          if (n.nodeType !== 1 || n.classList.contains(BAR) || n.classList.contains(TIP)) continue;
+          if ((n.matches && (n.matches(INPUT) || n.matches(PANE))) ||
+              (n.querySelector && (n.querySelector(INPUT) || n.querySelector(PANE)))) {
+            scheduleObsRender();
+            return;
+          }
+        }
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-cascade-id'],
+    });
   };
 
   const onHide = () => hideTip();
@@ -863,6 +976,7 @@ ${PAL_CSS}
   const start = () => {
     bindTipListeners();
     render(true);
+    startObserver();
     let ticks = 0;
     timer = setInterval(() => {
       ticks++;
@@ -874,9 +988,13 @@ ${PAL_CSS}
   window.__agyBar = {
     PALETTES: Object.entries(PALETTE_DEFS).map(([id, [name, desc]]) => ({ id, name, desc })),
     missExplain,
-    update(payload) { data = payload; render(true); },
+    update(payload) { data = payload; cacheViews(payload); render(true); },
     destroy() {
       clearInterval(timer);
+      clearTimeout(pendingTimer);
+      pendingTimer = 0;
+      if (obsFrame) { cancelAnimationFrame(obsFrame); obsFrame = 0; }
+      if (observer) { observer.disconnect(); observer = null; }
       hideTip();
       unbindTipListeners();
       if (tip.el) tip.el.remove();
@@ -893,7 +1011,7 @@ ${PAL_CSS}
       const look = normLook(lookOverride || (payload && payload.opts && payload.opts.look));
       container.classList.add(BAR);
       applyLookAttrs(container, look, dark);
-      container.replaceChildren(...build(id, null, look, optsExtra || null));
+      container.replaceChildren(...build(id, null, look, { ...(optsExtra || {}), noCache: true }));
       alignCols(container);
       data = prev;
       tipAfterRender();

@@ -1152,7 +1152,7 @@ a:hover { text-decoration: underline; }
 /* Usage Tables & Drill-down */
 .sub-tbl-wrap {
   margin-top: 10px;
-  padding-top: 4px;
+  padding-top: 0;
   border-top: 1px solid var(--q-sep);
   max-height: 220px;
   overflow: auto;
@@ -1162,31 +1162,42 @@ a:hover { text-decoration: underline; }
   max-height: 440px;
   border-radius: 16px;
   background: var(--q-s1);
-  padding: 6px;
+  padding: 0 6px 6px;
 }
 .u-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-family: var(--mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
-.u-table th {
+.u-table thead th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   background: var(--q-s1);
   padding: 7px 8px;
   text-align: right;
   font-weight: 500;
   color: var(--fg-muted);
   white-space: nowrap;
+  border-bottom: 1px solid var(--q-sep);
+}
+.u-table-wrap .u-table thead th {
+  padding-top: 11px;
+}
+.sub-tbl-wrap .u-table thead th {
+  padding-top: 9px;
 }
 .u-table td {
   padding: 6px 8px;
   text-align: right;
   border-top: 1px solid var(--q-sep);
   white-space: nowrap;
+}
+.u-table tbody tr:first-child td {
+  border-top: 0;
 }
 .u-table th:first-child, .u-table td:first-child { text-align: left; }
 .u-table tbody tr.clickable { cursor: pointer; }

@@ -10,7 +10,7 @@
 //! the port is then written to `<userData>/DevToolsActivePort`.
 
 use crate::http;
-use crate::live::{SharedRef, wake};
+use crate::live::{SharedRef, wake, wake_urgent};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
@@ -31,7 +31,9 @@ const MAIN_I18N_OPTS: &str = r#"{"noMissing":true}"#;
 const SWARM_I18N_OPTS: &str = r##"{"noMissing":true,"exclude":["[data-testid=\"swarm-message\"]","[data-testid=\"swarm-running-activity\"]","[data-testid=\"swarm-member-chip\"]",".o2-runt",".o2-thg",".o2-thn",".msg-body","#swarm-title","#raw"],"allow":["[data-testid=\"swarm-message-more\"]",".o2-thn > span","[data-testid=\"swarm-filters\"] option","[data-testid=\"swarm-channel-filter\"] option"],"rules":[["^From (\\S+)$","来自 $1"],["^To (@?\\S+)$","发给 $1"]]}"##;
 
 const ASK_BINDING: &str = "__agyZhAsk";
+const PANES_BINDING: &str = "__agyBarPanes";
 const POLL_EVERY: Duration = Duration::from_millis(1000);
+const PAGE_READ_TIMEOUT: Duration = Duration::from_millis(30);
 const PANEL_CHECK_SECS: u64 = 30;
 const PANEL_MAX_TRIES: u32 = 6;
 const FRAME_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
@@ -349,13 +351,27 @@ fn handle_ask_binding(origin_id: &str, payload: &str, shared: &SharedRef) {
     }
 }
 
+/// Handles `window.__agyBarPanes(json)` calls from `web/bar.js` on immediate conversation switches.
+fn handle_panes_binding(page_id: &str, payload: &str, shared: &SharedRef) {
+    let Ok(panes) = serde_json::from_str::<Vec<String>>(payload) else { return };
+    let changed = shared
+        .0
+        .lock()
+        .map(|mut s| s.panes.insert(page_id.to_string(), panes.clone()).as_ref() != Some(&panes))
+        .unwrap_or(false);
+    if changed {
+        wake_urgent(shared);
+    }
+}
+
 fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(), String> {
-    let ws = connect_ws(ws_url, Duration::from_millis(200))?;
+    let ws = connect_ws(ws_url, PAGE_READ_TIMEOUT)?;
     let mut page = Page { ws, seq: 0 };
 
     page.send("Page.enable", json!({}))?;
     let _ = page.send("Runtime.enable", json!({}));
     let _ = page.send("Runtime.addBinding", json!({ "name": ASK_BINDING }));
+    let _ = page.send("Runtime.addBinding", json!({ "name": PANES_BINDING }));
     // Survives reloads and navigations; the evaluate below covers the already-loaded document.
     page.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": BAR_JS }))?;
     page.send("Runtime.evaluate", json!({ "expression": BAR_JS }))?;
@@ -395,11 +411,19 @@ fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(),
             Ok(Message::Text(t)) => {
                 let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                 if v["method"].as_str() == Some("Runtime.bindingCalled")
-                    && v["params"]["name"].as_str() == Some(ASK_BINDING)
                     && let Some(payload) = v["params"]["payload"].as_str()
                 {
-                    handle_ask_binding(id, payload, shared);
-                    continue;
+                    match v["params"]["name"].as_str() {
+                        Some(ASK_BINDING) => {
+                            handle_ask_binding(id, payload, shared);
+                            continue;
+                        }
+                        Some(PANES_BINDING) => {
+                            handle_panes_binding(id, payload, shared);
+                            continue;
+                        }
+                        _ => {}
+                    }
                 }
                 if zh_add_id.is_some() && v["id"].as_u64() == zh_add_id {
                     zh_add_id = None;
@@ -423,7 +447,7 @@ fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(),
                         .map(|mut s| s.panes.insert(id.to_string(), panes.clone()).as_ref() != Some(&panes))
                         .unwrap_or(false);
                     if changed {
-                        wake(shared);
+                        wake_urgent(shared);
                     }
                     // A reloaded page (or one not injected yet) has no data: push again.
                     if r["hasData"] != true {
@@ -625,5 +649,26 @@ mod tests {
         assert!(v["exclude"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(v["allow"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(v["rules"].as_array().is_some_and(|a| a.len() == 2));
+    }
+
+    #[test]
+    fn panes_binding_updates_shared_panes_and_marks_urgent_wake() {
+        let shared: SharedRef = Arc::new((Mutex::new(crate::live::Shared::default()), std::sync::Condvar::new()));
+        handle_panes_binding("page-1", r#"["conv-b"]"#, &shared);
+        {
+            let mut s = shared.0.lock().unwrap();
+            assert_eq!(s.panes.get("page-1"), Some(&vec!["conv-b".to_string()]));
+            assert!(s.wake);
+            assert!(s.urgent_wake);
+            s.wake = false;
+            s.urgent_wake = false;
+        }
+        // Unchanged pane list does not wake.
+        handle_panes_binding("page-1", r#"["conv-b"]"#, &shared);
+        {
+            let s = shared.0.lock().unwrap();
+            assert!(!s.wake);
+            assert!(!s.urgent_wake);
+        }
     }
 }

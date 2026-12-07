@@ -43,6 +43,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SUB_DONE_SHOW_MS: i64 = 10_000;
 const MAX_SUBS: usize = 4;
 const SUB_STEPS_KEEP: usize = 30;
+/// Recent conversations pre-included in the CDP status bar payload so switching between recent
+/// conversations renders immediately (0ms) without waiting for a pane-change roundtrip.
+const PRELOAD_BAR_VIEWS: usize = 15;
 
 mod panel;
 #[cfg(test)]
@@ -552,6 +555,8 @@ pub struct Shared {
     /// Conversations the side panel asked about, with the time of its last poll.
     pub panel: HashMap<String, Instant>,
     pub wake: bool,
+    /// Set on interactive pane switches so the engine skips its 250ms hook coalescing gap.
+    pub urgent_wake: bool,
 }
 
 pub type SharedRef = Arc<(Mutex<Shared>, Condvar)>;
@@ -560,6 +565,15 @@ pub fn wake(shared: &SharedRef) {
     let (m, cv) = &**shared;
     if let Ok(mut s) = m.lock() {
         s.wake = true;
+    }
+    cv.notify_all();
+}
+
+pub fn wake_urgent(shared: &SharedRef) {
+    let (m, cv) = &**shared;
+    if let Ok(mut s) = m.lock() {
+        s.wake = true;
+        s.urgent_wake = true;
     }
     cv.notify_all();
 }
@@ -883,6 +897,30 @@ impl Engine {
             summaries_rev: 0,
             today_cache: std::cell::Cell::new(None),
         }
+    }
+
+    /// Conversation ids to include in the live CDP bar payload: all active panes, their shown
+    /// subagents, plus the most recent already-loaded conversations so switching conversations
+    /// renders immediately without a roundtrip delay.
+    pub(crate) fn bar_payload_ids(&self, panes: &HashSet<String>, now: i64) -> HashSet<String> {
+        let mut ids = panes.clone();
+        for p in panes {
+            let root = self.root_of(p);
+            ids.extend(self.shown_subs(&root, now).into_iter().take(MAX_SUBS));
+        }
+        let mut added = 0usize;
+        for cid in self.top_level_recent() {
+            if added >= PRELOAD_BAR_VIEWS {
+                break;
+            }
+            if !self.convs.contains_key(&cid) && !self.summaries.contains_key(&cid) {
+                continue;
+            }
+            if ids.insert(cid) {
+                added += 1;
+            }
+        }
+        ids
     }
 
     fn on_hook(&mut self, event: &str, conv: &str) {
@@ -1575,6 +1613,9 @@ pub fn run(shared: SharedRef) {
                 for (e, c) in &events {
                     eng.on_hook(e, c);
                 }
+                if panes.iter().any(|id| !eng.summaries.contains_key(id)) {
+                    eng.summaries_poke = true;
+                }
                 eng.plan_status()
             })
         };
@@ -1603,7 +1644,9 @@ pub fn run(shared: SharedRef) {
                     s.ui_zh = ui_zh;
                     s.running = running;
                 });
-                let payload = eng.build_payload(&panes, &cfg, active_online.as_ref(), Clock::read());
+                let clock = Clock::read();
+                let bar_ids = eng.bar_payload_ids(&panes, clock.now);
+                let payload = eng.build_payload(&bar_ids, &cfg, active_online.as_ref(), clock);
                 let payload = serde_json::to_string(&payload).unwrap_or_default();
                 if payload != last_payload {
                     last_payload = payload.clone();
@@ -1643,17 +1686,23 @@ pub fn run(shared: SharedRef) {
         }
 
         // Sleep up to 1s; hook datagrams and page pane changes wake the loop early, but not more
-        // often than every 250ms (agent teams can send many hooks a second).
+        // often than every 250ms for hooks (agent teams can send many hooks a second). Interactive
+        // pane switches (`urgent_wake`) bypass the 250ms throttle for immediate rendering.
         let (m, cv) = &*shared;
+        let mut urgent = false;
         if let Ok(guard) = m.lock() {
             let (mut g, _) = cv
                 .wait_timeout_while(guard, Duration::from_millis(1000), |s| !s.wake)
                 .unwrap_or_else(|e| e.into_inner());
             g.wake = false;
+            urgent = g.urgent_wake;
+            g.urgent_wake = false;
         }
-        let min_gap = Duration::from_millis(250);
-        if let Some(rest) = min_gap.checked_sub(tick_started.elapsed()) {
-            std::thread::sleep(rest);
+        if !urgent {
+            let min_gap = Duration::from_millis(250);
+            if let Some(rest) = min_gap.checked_sub(tick_started.elapsed()) {
+                std::thread::sleep(rest);
+            }
         }
     }
 }
@@ -2028,5 +2077,54 @@ mod tests {
             payload.today,
             expected_today
         );
+    }
+
+    #[test]
+    fn bar_payload_ids_preloads_recent_loaded_convs_and_git_falls_back_to_summary_branch() {
+        let mut eng = test_support::engine();
+        let cfg = test_support::view_config();
+        let clock = test_support::clock();
+        let (a, b, unprobed) = (test_support::uuid(1), test_support::uuid(2), test_support::uuid(3));
+        eng.summaries.insert(
+            a.clone(),
+            Summary { modified_ms: clock.now - 1_000, workspace_path: Some("/ws/a".into()), ..Default::default() },
+        );
+        eng.summaries.insert(
+            b.clone(),
+            Summary {
+                modified_ms: clock.now - 2_000,
+                workspace_path: Some("/ws/b".into()),
+                branch: Some("feat/fast".into()),
+                ..Default::default()
+            },
+        );
+        eng.summaries.insert(
+            unprobed.clone(),
+            Summary {
+                modified_ms: clock.now - 3_000,
+                workspace_path: Some("/ws/non-git".into()),
+                branch: Some("ignored".into()),
+                ..Default::default()
+            },
+        );
+        // Probed non-git repo stores `None`, which overrides `summary.branch`.
+        eng.git.insert("/ws/non-git".into(), (Instant::now(), None));
+        eng.convs.insert(a.clone(), Conv { loaded_once: true, ..Default::default() });
+        eng.convs.insert(b.clone(), Conv { loaded_once: true, ..Default::default() });
+
+        let ids = eng.bar_payload_ids(&HashSet::from([a.clone()]), clock.now);
+        assert!(ids.contains(&a));
+        assert!(ids.contains(&b), "recent loaded conversation should be preloaded");
+        assert!(ids.contains(&unprobed));
+
+        let payload = eng.build_payload(&ids, &cfg, None, clock);
+        assert_eq!(payload.views[&b].git.as_ref().map(|g| g.branch.as_str()), Some("feat/fast"));
+        assert!(payload.views[&unprobed].git.is_none(), "probed non-git workspace must not fall back");
+
+        // `plan_convs` pre-warms git for recent off-screen workspaces as well as active panes.
+        let plan = eng.plan_convs(&HashSet::from([a.clone()]));
+        assert!(plan.git.contains(&"/ws/a".to_string()));
+        assert!(plan.git.contains(&"/ws/b".to_string()));
+        assert!(!plan.git.contains(&"/ws/non-git".to_string()), "freshly probed workspace is not re-probed");
     }
 }

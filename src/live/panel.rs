@@ -18,7 +18,7 @@ const TURNS_LEN: usize = 300;
 impl Engine {
     /// Top-level conversations, most recently viewed or modified first. Includes conversations the
     /// language_server hasn't loaded yet (found through their annotation files).
-    fn top_level_recent(&self) -> Vec<String> {
+    pub(super) fn top_level_recent(&self) -> Vec<String> {
         // Annotation titles/view times come from the engine's cache (refreshed every 10s off-lock);
         // this runs on every 1.5s panel poll.
         let mut ids: HashSet<String> = self.annotations.keys().cloned().collect();

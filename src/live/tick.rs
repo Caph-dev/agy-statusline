@@ -36,6 +36,11 @@ const ANNOTATIONS_EVERY: Duration = Duration::from_secs(10);
 const ANNOTATIONS_FULL_EVERY: Duration = Duration::from_secs(300);
 /// Number of most-recently-viewed annotation files checked on hot-only incremental ticks.
 const ANNOTATIONS_HOT_RECENT: usize = 20;
+/// Off-screen recent workspaces have their git status pre-warmed at most this often so switching
+/// conversations across repositories shows git status immediately without extra lag.
+const OFFSCREEN_GIT_EVERY: Duration = Duration::from_secs(60);
+const PREWARM_GIT_CONVS: usize = 15;
+const PREWARM_GIT_MAX_WORKSPACES: usize = 6;
 const EVICT_EVERY: Duration = Duration::from_secs(60);
 /// Conversations not needed for today's cost or on screen are dropped after this long unused.
 const EVICT_IDLE: Duration = Duration::from_secs(600);
@@ -113,7 +118,10 @@ pub(super) struct ConvPlan {
     /// Conversations needing a one-shot SQLite `steps` timestamp fallback off-lock (e.g. `/btw`
     /// or Fork copies whose inherited steps are absent from `transcript.jsonl`).
     step_times: Vec<String>,
-    git: Vec<String>,
+    pub(super) git: Vec<String>,
+    /// Workspace paths already present in `Engine::git`, so a newly-loaded DB conversation can
+    /// fetch its git status in the same tick if its workspace has never been probed yet.
+    known_git: HashSet<String>,
     /// Kept for `apply_convs`: what the bar/panel shows and what today's cost needs. `None` for a
     /// side-panel load, which only adds conversations: it neither evicts nor reports errors.
     keep: Option<HashSet<String>>,
@@ -168,8 +176,17 @@ impl ConvPlan {
                 (id, times)
             })
             .collect();
-        let git = self
-            .git
+        let mut git_paths = self.git;
+        for (_, res) in &convs {
+            if let Ok(ConvData::Db(Some((_, _, summary)))) = res
+                && let Some(p) = summary.workspace_path.as_ref()
+                && !self.known_git.contains(p)
+                && !git_paths.contains(p)
+            {
+                git_paths.push(p.clone());
+            }
+        }
+        let git = git_paths
             .into_iter()
             .map(|p| {
                 let info = crate::git::read(&p);
@@ -210,7 +227,7 @@ impl Engine {
     }
 
     fn plan_brain(&self) -> Option<BrainScanPlan> {
-        if !self.disk_at.is_none_or(|t| t.elapsed() >= BRAIN_EVERY) {
+        if self.disk_at.is_some_and(|t| t.elapsed() < BRAIN_EVERY) {
             return None;
         }
         let clock = Clock::read();
@@ -236,7 +253,7 @@ impl Engine {
     }
 
     fn plan_annotations(&self) -> Option<AnnotationsScanPlan> {
-        if !self.annotations_at.is_none_or(|t| t.elapsed() >= ANNOTATIONS_EVERY) {
+        if self.annotations_at.is_some_and(|t| t.elapsed() < ANNOTATIONS_EVERY) {
             return None;
         }
         let known = Arc::clone(&self.annotation_mtimes);
@@ -489,14 +506,32 @@ impl Engine {
             subs.push(SubReq { id: sid.clone(), from, running });
         }
 
-        // Git status for the workspaces on screen, at most every 5s per workspace.
+        // Git status for the workspaces on screen (at most every 5s), plus pre-warming a handful
+        // of recent off-screen workspaces (at most every 60s) so switching conversations across
+        // repositories renders git status immediately.
         let mut git: Vec<String> = interest
             .iter()
             .filter_map(|id| self.summaries.get(id)?.workspace_path.clone())
             .filter(|p| self.git.get(p).is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(5)))
             .collect();
+        let mut prewarm_seen: HashSet<String> = git.iter().cloned().collect();
+        let mut prewarm_added = 0usize;
+        for id in self.top_level_recent().into_iter().take(PREWARM_GIT_CONVS) {
+            if prewarm_added >= PREWARM_GIT_MAX_WORKSPACES {
+                break;
+            }
+            let Some(p) = self.summaries.get(&id).and_then(|s| s.workspace_path.as_ref()) else { continue };
+            if !prewarm_seen.insert(p.clone()) {
+                continue;
+            }
+            if self.git.get(p).is_none_or(|(at, _)| at.elapsed() >= OFFSCREEN_GIT_EVERY) {
+                git.push(p.clone());
+                prewarm_added += 1;
+            }
+        }
         git.sort();
         git.dedup();
+        let known_git: HashSet<String> = self.git.keys().cloned().collect();
 
         let mut keep = want;
         keep.extend(visible);
@@ -510,6 +545,7 @@ impl Engine {
             transcripts,
             step_times,
             git,
+            known_git,
             keep: Some(keep),
         }
     }
@@ -554,6 +590,7 @@ impl Engine {
             transcripts,
             step_times,
             git: Vec::new(),
+            known_git: HashSet::new(),
             keep: None,
         })
     }
@@ -1182,6 +1219,7 @@ mod tests {
             transcripts: vec![(a.clone(), ReadPos::default()), (b.clone(), ReadPos::default())],
             step_times: Vec::new(),
             git: Vec::new(),
+            known_git: HashSet::new(),
             keep: None,
         };
         let fetched = plan.fetch();

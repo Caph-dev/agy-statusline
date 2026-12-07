@@ -281,8 +281,17 @@ impl<'a> ViewReq<'a> {
         }
 
         let summary = eng.summaries.get(id);
-        let git =
-            summary.and_then(|s| s.workspace_path.as_ref()).and_then(|p| eng.git.get(p)).and_then(|(_, g)| g.clone());
+        let git = summary.and_then(|s| {
+            if let Some(p) = s.workspace_path.as_ref()
+                && let Some((_, g)) = eng.git.get(p)
+            {
+                return g.clone();
+            }
+            s.branch
+                .as_deref()
+                .filter(|b| !b.is_empty())
+                .map(|b| GitInfo { branch: b.to_string(), ..Default::default() })
+        });
         View {
             git,
             workspace: summary.and_then(|s| s.workspace_path.clone()),

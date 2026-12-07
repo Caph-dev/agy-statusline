@@ -357,7 +357,7 @@ where
             if first_at > day_start(&day) + 3_600_000 {
                 continue;
             }
-            if !days_qa.get(&day).and_then(|m| m.get(acct_key)).is_some() {
+            if days_qa.get(&day).and_then(|m| m.get(acct_key)).is_none() {
                 continue;
             }
             // Look up previous day's records for this account before mutating `day`.
