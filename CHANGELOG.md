@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [v0.5.5] - 2026-12-15
+
+### 改进与修复 (Fixed & Improved)
+- **内置 Google Sans 字体并修复 Windows 端字体回退异常**：
+  - 将官方 SIL OFL 1.1 可变字体 `Google Sans Code` 与 `Google Sans Flex`（Latin WOFF2，合计 ~84 KB）直接编译期嵌入二进制并由本地 sidecar `/fonts/` 不可变缓存路由分发，移除对 `fonts.googleapis.com` 外链与内联 `onload` 的依赖，彻底解决离线、网络受限或 CSP 下字体加载失败退化为 `Consolas` 的问题。
+  - 修复 `styles.css` 中 `--font` / `--mono` 与 `bar.js` 状态栏及悬停提示的跨平台字体栈，补全 `Segoe UI Variable`、`Cascadia Mono` 与 `Microsoft YaHei UI` / `Microsoft YaHei` 等中文字体回退，解决 Windows 上等宽区中文退化为新宋体（`NSimSun`）以及上游 `preload.js` 内联样式覆盖 `body` 字体的问题。
+- **修复用量表粘性表头、额度圆环外框、窄窗格裁切与切换对话延迟**：
+  - 修正用量明细表粘性表头（`border-collapse: separate` + `top: 0`），滚动时表格行不再穿透表头上方。
+  - 将状态栏圆环进度样式从 `.meter.ring` 重命名为 `.meter.dial` 并重置边框/阴影，避免命中宿主 Tailwind `.ring` 工具类出现方框。
+  - 仅对隐藏的空闲 `running` 占位使用零基准 `.fill` 槽位，避免运行中或子代理状态徽章在窄窗格下被裁切。
+  - 新增 `MutationObserver` + `__agyBarPanes` CDP 绑定、引擎紧急唤醒、近邻对话视图预加载与前端视图缓存，大幅降低切换对话时状态栏的更新延迟。
+- **更新发行源配置**：将自更新与文档发行链接指向 `Caph-dev/agy-statusline`。
+
 ## [v0.5.4] - 2026-12-04
 
 ### 改进与修复 (Fixed & Improved)
@@ -131,7 +144,8 @@
 - 统一由实时引擎驱动右侧辅助面板，移除旧版 transcript 桥接代码。
 - 修复 Antigravity 重启后查找未加载对话、按模型列表匹配首页额度组、跟随系统明暗主题、`language_server` 断开后自动退出以及面板轮询同步等问题。
 
-[Unreleased]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.5...HEAD
+[v0.5.5]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.4...v0.5.5
 [v0.5.4]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.3...v0.5.4
 [v0.5.3]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.2...v0.5.3
 [v0.5.2]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.1...v0.5.2
