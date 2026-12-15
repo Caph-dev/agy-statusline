@@ -733,7 +733,7 @@
   style.textContent = `
 ${PAL_CSS}
 .${BAR}{display:flex;flex-direction:column;gap:2px;padding:0 .9rem .35rem;box-sizing:border-box;max-width:100%;min-width:0;
- font-family:"Google Sans Code","JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,"PingFang SC",monospace;
+ font-family:"Google Sans Code","JetBrains Mono","Cascadia Mono","Cascadia Code",ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",monospace;
  font-size:12px;line-height:1.65;font-weight:500;font-variant-numeric:tabular-nums;color:var(--k-muted);cursor:default;user-select:text}
 .${BAR}[hidden]{display:none}
 .${BAR} .ln{display:flex;flex-wrap:wrap;align-items:center;row-gap:2px;min-width:0;margin-left:-1.6em;clip-path:inset(-6px -6px -6px 1.6em)}
@@ -800,7 +800,7 @@ ${PAL_CSS}
 .${BAR} .k-crit{--kc:var(--k-crit)} .${BAR} .k-run{--kc:var(--k-run)} .${BAR} .k-muted{--kc:var(--k-muted)}
 .${TIP}{position:fixed;z-index:2147483600;pointer-events:none;box-sizing:border-box;max-width:min(420px,calc(100vw - 16px));
  padding:.38rem .62rem .42rem;border:1px solid var(--sep);border-radius:8px;background:var(--p-bg);box-shadow:0 6px 20px rgba(0,0,0,.18);
- font-family:"Google Sans Code","JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,"PingFang SC",monospace;
+ font-family:"Google Sans Code","JetBrains Mono","Cascadia Mono","Cascadia Code",ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",monospace;
  font-size:11.5px;line-height:1.55;font-weight:500;color:var(--k-text);white-space:pre-wrap;overflow-wrap:anywhere}
 `;
 

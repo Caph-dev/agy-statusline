@@ -22,6 +22,8 @@ const STYLES_CSS: &str = include_str!("../web/styles.css");
 const APP_JS: &str = include_str!("../web/app.js");
 const PRELOAD_JS: &str = include_str!("../web/preload.js");
 const BAR_JS: &str = include_str!("../web/bar.js");
+const FONT_GOOGLE_SANS_CODE: &[u8] = include_bytes!("../web/fonts/google-sans-code-latin.woff2");
+const FONT_GOOGLE_SANS_FLEX: &[u8] = include_bytes!("../web/fonts/google-sans-flex-latin.woff2");
 
 fn url_decode(s: &str) -> String {
     let mut bytes = Vec::with_capacity(s.len());
@@ -65,7 +67,11 @@ fn parse_query(q: &str) -> HashMap<String, String> {
     map
 }
 
-fn send_response(mut stream: TcpStream, status: u16, content_type: &str, body: &[u8]) {
+fn send_response(stream: TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    send_response_with_cache(stream, status, content_type, "no-store", body);
+}
+
+fn send_response_with_cache(mut stream: TcpStream, status: u16, content_type: &str, cache_control: &str, body: &[u8]) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -75,7 +81,7 @@ fn send_response(mut stream: TcpStream, status: u16, content_type: &str, body: &
         _ => "Internal Server Error",
     };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -202,6 +208,24 @@ fn handle_client(stream: TcpStream, ui_token: String) {
         }
         ("GET", "/bar.js") => {
             send_response(stream, 200, "application/javascript; charset=utf-8", BAR_JS.as_bytes());
+        }
+        ("GET", "/fonts/google-sans-code-latin.woff2") => {
+            send_response_with_cache(
+                stream,
+                200,
+                "font/woff2",
+                "public, max-age=31536000, immutable",
+                FONT_GOOGLE_SANS_CODE,
+            );
+        }
+        ("GET", "/fonts/google-sans-flex-latin.woff2") => {
+            send_response_with_cache(
+                stream,
+                200,
+                "font/woff2",
+                "public, max-age=31536000, immutable",
+                FONT_GOOGLE_SANS_FLEX,
+            );
         }
         ("GET", "/api/panel") => {
             let conv_id = query.get("conversationId").map(String::as_str).filter(|s| !s.is_empty());
@@ -488,6 +512,12 @@ mod tests {
         assert!(requires_ui_token("GET", "/api/checkpoint"));
         assert!(!requires_ui_token("GET", "/api/panel"));
         assert!(!requires_ui_token("GET", "/api/usage"));
+    }
+
+    #[test]
+    fn bundled_woff2_fonts_have_valid_headers() {
+        assert!(FONT_GOOGLE_SANS_CODE.starts_with(b"wOF2"));
+        assert!(FONT_GOOGLE_SANS_FLEX.starts_with(b"wOF2"));
     }
 
     #[test]
