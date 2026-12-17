@@ -27,18 +27,48 @@ Live in-page statusline · Usage analytics & per-call drill-down · 8 light/dark
 ## Highlights
 
 - **Lightweight Native Rust Sidecar**: Single binary reading local read-only APIs with hook-driven wakeups — **no `fetch` monkey-patching and no window reload required**; automatically reloads stuck `"plugin unavailable"` side panels.
-- **In-Page Statusline**: Two compact lines above the chat input showing model, Git workspace status (branch, dirty state, ahead/behind, line diffs), context usage & compaction badge, prompt cache hit rate & miss-cause tooltips, conversation/daily API-equivalent cost (including `agy CLI` spend and configurable costly-call `⚡` alert), TTFT, streaming speed, 5h/7d quota bars & pace, plus column-aligned subagent tree rows.
+- **In-Page Statusline**: Two compact lines above the chat input showing model, Git workspace status (branch, dirty state, ahead/behind, line diffs), context usage & compaction badge, prompt cache hit rate & miss-cause tooltips, conversation/daily API-equivalent cost (including `agy CLI` spend and configurable costly-call `⚡` alert), TTFT, streaming speed, 5h/7d quota bars & pace (shown as used or left, from the model's group or pinned to Gemini), plus column-aligned subagent tree rows.
 - **Five-Tab Auxiliary Pane (`AUX_PANE`)**: Sticky live statusline preview at the top with **Overview / Turns / Usage / Theme / Settings** tabs below, including an on-demand context compaction checkpoint viewer.
 - **Usage Dashboard & History Backfill**: 7 / 30 / All-time (up to 400 days, automatically weekly-bucketed beyond 62 days) stacked model cost charts, unified Desktop + `agy CLI` spend tracking, 6-cause cache-miss analysis, per-day **Calls / By Conversation** drill-down (with source/model/miss filters & pagination), and per-account weekly quota period segmentation, early-reset detection (`↺`), cycle-start capacity (`cap ≈`), and past-cycle history.
 - **Layered Appearance Customization**: 8 light/dark palettes (rendered as live mini-bar cards in the `Theme` tab), 3 shapes, 4 quota meters, `compact` / `full` density, and 4 inline icon styles (zero external font downloads).
-- **Optional Chinese UI**: Bundles [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack)'s dictionary & translator v12 with main-window + Swarm panel translation, **instant on/off switching** (restores original English without reloading), temporary English hotkey (`Ctrl+Option+E` on macOS / `Ctrl+Alt+E` on Windows, synced across windows & Swarm), and hover-for-English error tooltips.
-- **Cross-Platform Relaunch & Self-Updater**: macOS & Windows debug-port relaunch with main-process flag checks to prevent false restarts; built-in GitHub Releases updater with `SHA256SUMS` verification & rollback, plus optional online sync of dictionary and official pricing data.
+- **Optional Chinese UI**: Bundles [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack)'s dictionary & translator v15 with main-window + Swarm panel translation, **instant on/off switching** (restores original English without reloading), temporary English hotkey (`Ctrl+Option+E` on macOS / `Ctrl+Alt+E` on Windows, synced across windows & Swarm), and hover-for-English error tooltips.
+- **Cross-Platform Relaunch & Self-Updater**: macOS & Windows debug-port relaunch with main-process flag checks to prevent false restarts; built-in GitHub Releases updater with `SHA256SUMS` verification & rollback (optionally automatic a day after release), plus optional online sync of dictionary and official pricing data.
 
 ---
 
 ## Installation
 
-Download the archive for your platform from [Releases](https://github.com/Caph-dev/agy-statusline/releases/latest) and extract the `agy-statusline/` folder into Antigravity's plugins directory. Antigravity loads it automatically:
+### One-Line Install (Recommended)
+
+The installer downloads the latest release, verifies `SHA256SUMS`, extracts into Antigravity's plugins folder (clearing macOS quarantine automatically and refusing to overwrite `.git` dev checkouts). Antigravity loads the plugin automatically — open **Statusline** from the top-right toolbar or Plugins menu. Future releases can be installed in one click from **Settings → Update Center**.
+
+- **macOS** (run in Terminal; optionally creates a debug-port Dock launcher in `~/Applications`):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Caph-dev/agy-statusline/main/install.sh | bash
+  ```
+- **Windows** (run in PowerShell):
+  ```powershell
+  irm https://raw.githubusercontent.com/Caph-dev/agy-statusline/main/install.ps1 | iex
+  ```
+
+<details>
+<summary>Uninstall Commands</summary>
+
+- **macOS** (also unregisters & removes the optional launcher; keeps config & usage history by default):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Caph-dev/agy-statusline/main/install.sh | bash -s -- uninstall
+  ```
+- **Windows** (keeps config & usage history by default):
+  ```powershell
+  $env:AGY_STATUSLINE_ACTION='uninstall'; irm https://raw.githubusercontent.com/Caph-dev/agy-statusline/main/install.ps1 | iex
+  ```
+
+</details>
+
+<details>
+<summary>Manual Archive Install</summary>
+
+Download the archive for your platform from [Releases](https://github.com/Caph-dev/agy-statusline/releases/latest) (checksums in `SHA256SUMS`) and extract the `agy-statusline/` folder into Antigravity's plugins directory:
 
 | Platform | Package | Plugin Directory |
 |---|---|---|
@@ -50,7 +80,7 @@ Download the archive for your platform from [Releases](https://github.com/Caph-d
 > xattr -dr com.apple.quarantine ~/.gemini/config/plugins/agy-statusline
 > ```
 
-Checksums are published in `SHA256SUMS`. Once installed, open **Statusline** from Antigravity's top-right Plugins menu. Future releases can be installed in one click from **Settings → Update Center**.
+</details>
 
 ---
 
@@ -58,8 +88,9 @@ Checksums are published in `SHA256SUMS`. Once installed, open **Statusline** fro
 
 Starting with Antigravity 2.33.0, injecting scripts into the main window over CDP requires launching Antigravity with `--remote-debugging-port=0`. (Without this flag, the side pane still works normally.)
 
-- **Easiest way**: Open the side pane's **Settings** tab and click **Restart Antigravity in Debug Mode** (two-click confirmation; supported on both macOS and Windows).
-- **Optional auto-handling**: Under **When launched without a debug port**, choose `Never (default)`, `Ask`, or `Auto relaunch`. Before acting, the sidecar checks the running main process command line to confirm the flag is genuinely absent, avoiding restarts when the port is merely busy.
+- **Easiest way**: Open the side pane's **Settings** tab and click **Restart Antigravity with debug port** (confirmed modal; supported on both macOS and Windows).
+- **Optional macOS Dock launcher**: Create `~/Applications/Antigravity (Statusline).app` during `install.sh` or in **Settings → Language & Debug Launch → macOS debug launcher** (a lightweight shell-wrapper bundle copying Antigravity's icon without modifying `Antigravity.app` or its code signature). Drag it to your Dock so cold launches include `--remote-debugging-port=0` directly; removing it unregisters cleanly from LaunchServices.
+- **Optional auto-handling**: Under **When launched without debug port**, choose `Ignore (default)`, `Ask`, or `Auto`. Before acting, the sidecar checks the running main process command line to confirm the flag is genuinely absent, avoiding restarts when the port is merely busy.
 - **Manual launch**:
   ```bash
   # macOS
@@ -97,7 +128,7 @@ Every segment includes a custom hover tooltip (unaffected by live redraws) and c
 | **Turns** | Reverse-chronological log of every model call in the conversation (timestamp, context size, cache hit % & miss-cause badges, costly-call highlight, output tokens, cost, TPS, TTFT, action summary, and clickable compaction checkpoints) |
 | **Usage** | Today's 4 KPI cards (Desktop + `agy CLI`, with cache-miss waste estimate), 7 / 30 / All-time (up to 400 days, weekly-bucketed >62d) stacked model chart, daily summary table, **click-any-day drill-down** (`Calls` / `By Conversation` tabs, source/model/miss filters & pagination), and per-account weekly quota period segmentation, early-reset markers (`↺`), cycle-start capacity (`cap ≈`), and past-cycle history; backfills historical Desktop + CLI data read-only on first run |
 | **Theme** | 8 light/dark palettes (Cometix, Catppuccin, Tokyo Night, Rosé Pine, Gruvbox, Nord, Dracula, Mono) rendered as live mini statusline cards, plus shape (`plain` / `pill` / `powerline`), quota meter (`thin` / `cells` / `ring` / `none`), density (`compact` / `full`), and icon (`solid` / `outline` / `unicode` / `off`) controls |
-| **Settings** | Master bar toggle & 12 segment checkboxes, instant Chinese UI toggle & temporary English button/hotkey (`Ctrl+Option+E` / `Ctrl+Alt+E`), costly-call alert threshold, cross-platform debug relaunch policy & button, **Update Center** (verified plugin self-update + online dict/price sync), and calculation settings |
+| **Settings** | Master bar toggle & 12 segment checkboxes, instant Chinese UI toggle & temporary English button/hotkey (`Ctrl+Option+E` / `Ctrl+Alt+E`), costly-call alert threshold, cross-platform debug relaunch policy & button, **Update Center** (verified plugin self-update with optional auto-update + online dict/price sync), quota source and quota number switches, and calculation settings |
 
 ---
 
@@ -106,7 +137,7 @@ Every segment includes a custom hover tooltip (unaffected by live redraws) and c
 - **Cost Estimates**: Calculated as `tokens × public API list prices` for reference only — subscriptions bill against quota, not per token. Built-in rules support Claude 5-minute cache writes and scheduled price tiers (Gemini 4 Carbon/Argon on `2026-12-01` and 3.8 Flash on `2027-01-01`), and can be customized under `[[models]]` in `config.toml`.
 - **Privacy & Storage Safety**: Only settings, numeric usage aggregates, CLI day index, and quota samples are stored under `plugin_data/agy-statusline/`. Conversation contents and raw emails are never persisted (accounts are keyed by masked email + FNV-1a hash; compaction summaries are read on-demand from local `transcript_full.jsonl` behind UI token auth). All state files use atomic writes and automatically back up unparseable files as `.bad-*` instead of overwriting them.
 - **Network Access**: Strictly read-only, proxy-aware (env vars, macOS `scutil --proxy`, Windows registry proxy), and toggleable in **Settings → Update Center**:
-  1. Checking/downloading releases and `SHA256SUMS` from this repository's GitHub Releases (installs only on click; refuses to overwrite `.git` dev checkouts);
+  1. Checking/downloading releases and `SHA256SUMS` from this repository's GitHub Releases (installs on click by default, or a day after release with "Update the plugin automatically" on; refuses to overwrite `.git` dev checkouts);
   2. Optional commit-pinned sync of dictionary, rules, and `data/prices.json` from `ncdeng/agy-zh-pack` via jsDelivr / GitHub raw.
 
 ---

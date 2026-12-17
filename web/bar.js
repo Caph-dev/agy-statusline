@@ -1,11 +1,24 @@
 // In-page statusline renderer, injected by `agy-statusline sidecar` over CDP and reused by the
 // side panel for its sticky live preview and Theme gallery cards.
 // No data logic lives here: the sidecar pushes ready-made numbers via window.__agyBar.update(payload)
-// and polls window.__agyBar.panes() to learn which conversation each chat input belongs to.
+// and polls window.__agyBar.panes() to learn which conversation each chat input belongs to; a
+// change of that set is also reported at once through the `__agyBarPanes` CDP binding.
 // Re-injecting replaces the previous instance cleanly.
 (function () {
   'use strict';
   if (window.__agyBar) { try { window.__agyBar.destroy(); } catch (e) {} }
+
+  // Antigravity 2.38+ SSH remote windows expose `window.sshRemote.kind === 'ssh'` and talk
+  // to a remote language_server; skip mounting the local statusline and reporting remote
+  // cascade IDs back to the local sidecar (i18n translation still runs normally).
+  if (window.sshRemote && window.sshRemote.kind === 'ssh') {
+    window.__agyBar = {
+      panes() { return { panes: [], hasData: true, remote: true }; },
+      update() {},
+      destroy() { delete window.__agyBar; },
+    };
+    return;
+  }
 
   const BAR = 'agy-statusline-bar';
   const TIP = 'agy-statusline-tip';
@@ -26,32 +39,49 @@
   let paneIds = [];
   let timer = 0;
   let observer = null;
-  let obsFrame = 0;
-  let trackedBoxes = [];
-  let lastNotifiedPanes = '';
-  let lastPathname = location.pathname;
-  const costlySeen = new Map();
+  let paneCheck = 0;
+  // Last full view of recently shown conversations. Switching back to one that the payload does
+  // not carry yet renders this snapshot at once instead of the model/quota-only fallback; its
+  // live parts (running state, subagent clocks, quota) are not drawn from it, see `build`.
   const viewCache = new Map();
-  const pendingSince = new Map();
-  let pendingTimer = 0;
-  const COLD_SWITCH_GRACE_MS = 160;
-  const VIEW_CACHE_MAX = 64;
+  const VIEW_CACHE_MAX = 32;
+  const hasCalls = (v) => !!(v && v.main && v.main.calls);
+  const rememberViews = (payload) => {
+    const views = (payload && payload.views) || {};
+    for (const id of Object.keys(views)) {
+      viewCache.delete(id);
+      // A view without calls replaces nothing: the sidecar's answer wins over an older snapshot.
+      if (hasCalls(views[id])) viewCache.set(id, views[id]);
+    }
+    while (viewCache.size > VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value);
+  };
+  const costlySeen = new Map();
 
-  const fmtIdle = (ms) => {
+  const isEn = (langOverride) => (langOverride || (data && data.opts && data.opts.lang)) === 'en';
+  const L = (zh, en, langOverride) => (isEn(langOverride) ? en : zh);
+
+  const fmtIdle = (ms, langOverride) => {
     const n = Math.max(0, Number(ms) || 0);
+    if (isEn(langOverride)) {
+      if (n < 60e3) return Math.round(n / 1000) + 's';
+      if (n < 3600e3) return Math.round(n / 60e3) + 'm';
+      return (n / 3600e3).toFixed(1) + 'h';
+    }
     if (n < 60e3) return Math.round(n / 1000) + ' 秒';
     if (n < 3600e3) return Math.round(n / 60e3) + ' 分钟';
     return (n / 3600e3).toFixed(1) + ' 小时';
   };
   // Why a call missed the cache, in one line. The side panel uses it too (window.__agyBar.missExplain).
-  const missExplain = (m) => {
+  const missExplain = (m, langOverride) => {
     if (!m) return '';
-    if (m.cause === 'user') return '你隔了 ' + fmtIdle(m.idleMs) + ' 才发下一条消息';
-    if (m.cause === 'turn') return '一轮中间停了 ' + fmtIdle(m.idleMs) + '（长命令、等你批准、等子代理）';
-    if (m.cause === 'wait') return '隔了 ' + fmtIdle(m.idleMs) + ' 才发下一次请求（agy CLI）';
-    if (m.cause === 'compact') return '上下文刚被压缩或截短';
-    if (m.cause === 'model') return '换了模型（上一大调用：' + (m.fromModel || '其他模型') + '）';
-    if (m.cause === 'other') return '离上一次调用结束仅隔 ' + fmtIdle(m.idleMs) + ' 也未命中（服务端缓存未接上或前缀变化）';
+    const en = isEn(langOverride);
+    const idl = fmtIdle(m.idleMs, langOverride);
+    if (m.cause === 'user') return en ? 'Idle ' + idl + ' before your next message' : '你隔了 ' + idl + ' 才发下一条消息';
+    if (m.cause === 'turn') return en ? 'Paused ' + idl + ' mid-turn (long command, approval, or subagent)' : '一轮中间停了 ' + idl + '（长命令、等你批准、等子代理）';
+    if (m.cause === 'wait') return en ? 'Waited ' + idl + ' before the next request (agy CLI)' : '隔了 ' + idl + ' 才发下一次请求（agy CLI）';
+    if (m.cause === 'compact') return en ? 'Context was just compacted or truncated' : '上下文刚被压缩或截短';
+    if (m.cause === 'model') return en ? 'Switched model (previous large call: ' + (m.fromModel || 'other model') + ')' : '换了模型（上一大调用：' + (m.fromModel || '其他模型') + '）';
+    if (m.cause === 'other') return en ? 'Missed even though only ' + idl + ' elapsed (server cache eviction or prefix change)' : '离上一次调用结束仅隔 ' + idl + ' 也未命中（服务端缓存未接上或前缀变化）';
     return String(m.cause || '');
   };
 
@@ -199,7 +229,8 @@
       m.append(fill);
       return m;
     }
-    if (look.bars === 'ring') return ringEl(frac, 'meter dial');
+    // Not `ring`: the host page's Tailwind `.ring` utility draws a 1px box-shadow outline.
+    if (look.bars === 'ring') return ringEl(frac, 'meter donut');
     const box = el('span', 'cells');
     const on = Math.round(frac * 10);
     for (let i = 0; i < 10; i++) box.append(el('i', i < on ? 'on' : ''));
@@ -298,8 +329,10 @@
   const modelBaseName = (label) =>
     String(label || '').replace(/\s*\([^)]*\)\s*$/, '').toLowerCase().trim().replace(/[\s.]+/g, '-');
   // Only compare Gemini and Claude labels (Orchestrator / GPT-OSS use distinct backend IDs).
-  // Dots and hyphens are equivalent, and Claude API responses may append the reasoning level
-  // (e.g. "Claude Opus 5.5 (High)" or "Claude Opus 5.5" → "claude-opus-5-5-high").
+  // Dots and hyphens are equivalent, and both Gemini (under 2.39+ Guided Model Selection) and
+  // Claude may append a reasoning effort suffix on the backend ID (e.g. "Gemini 3.8 Flash" →
+  // "gemini-3.8-flash-high", "Claude Opus 5.5" → "claude-opus-5-5-xhigh", or "(Extra)" ↔ "-xhigh").
+  const EFFORT_SUFFIX_RE = /^(low|medium|high|xhigh|max|minimal|thinking)$/;
   const modelMismatch = (display, resp) => {
     if (!display || !resp) return false;
     const d = String(display).trim();
@@ -311,8 +344,9 @@
     if (m) {
       const qual = m[1].toLowerCase().trim().replace(/\s+/g, '-');
       if (r === base + '-' + qual) return false;
+      if (qual === 'extra' && r === base + '-xhigh') return false;
     }
-    if (/^claude\b/i.test(d) && r.startsWith(base + '-') && /^(high|medium|low|max|thinking)$/.test(r.slice(base.length + 1))) {
+    if (r.startsWith(base + '-') && EFFORT_SUFFIX_RE.test(r.slice(base.length + 1))) {
       return false;
     }
     return true;
@@ -328,9 +362,9 @@
     } else if (odd && forSub && !isPlaceholderModel(a.respModel)) {
       parts.push(dim(a.respModel, 'odd'));
     }
-    const tipText = '界面模型：' + a.model +
-      (a.respModel ? '\n接口返回：' + a.respModel : '') +
-      (odd ? '\n注意：接口实际返回的模型名与界面显示不一致' : '');
+    const tipText = L('界面模型：', 'Model: ') + a.model +
+      (a.respModel ? L('\n接口返回：', '\nAPI response: ') + a.respModel : '') +
+      (odd ? L('\n注意：接口实际返回的模型名与界面显示不一致', '\nNote: API model differs from displayed model') : '');
     return seg('model', icon('model', look), parts, tipText);
   };
 
@@ -341,7 +375,7 @@
     return b;
   };
 
-  const CTX_KIND = {
+  const CTX_KIND_ZH = {
     system: '系统提示词',
     tools: '内置工具',
     mcp: 'MCP 工具',
@@ -354,6 +388,20 @@
     chat: '对话历史',
     other: '其他',
   };
+  const CTX_KIND_EN = {
+    system: 'System prompt',
+    tools: 'Built-in tools',
+    mcp: 'MCP tools',
+    rules: 'Rules',
+    skills: 'Skills',
+    subagents: 'Subagents',
+    plugins: 'Plugins',
+    workflows: 'Workflows',
+    flows: 'Flows',
+    chat: 'Conversation',
+    other: 'Other',
+  };
+  const ctxKindLabel = (k) => (isEn() ? CTX_KIND_EN[k] : CTX_KIND_ZH[k]) || k;
 
   const ctxSeg = (a, look) => {
     if (a.ctxUsed == null) return null;
@@ -367,58 +415,62 @@
     let bdBlock = '';
     if (Array.isArray(a.ctxBreakdown) && a.ctxBreakdown.length) {
       const denom = a.ctxMax || a.ctxUsed || a.ctxBreakdown.reduce((s, g) => s + (g.tokens || 0), 0);
-      const share = (n) => denom > 0 ? '（' + Math.round((n / denom) * 100) + '%）' : '';
+      const share = (n) => denom > 0 ? (isEn() ? ' (' + Math.round((n / denom) * 100) + '%)' : '（' + Math.round((n / denom) * 100) + '%）') : '';
       const chatGrp = a.ctxBreakdown.find((g) => g.kind === 'chat');
       const instGrps = a.ctxBreakdown.filter((g) => g.kind !== 'chat' && g.tokens > 0);
       const instTok = instGrps.reduce((s, g) => s + g.tokens, 0);
-      const lines = ['\n上下文构成：'];
+      const lines = [L('\n上下文构成：', '\nBreakdown:')];
       if (instTok > 0) {
-        lines.push('  指令与工具：' + fmtTok(instTok) + share(instTok));
-        lines.push('    ' + instGrps.map((g) => (CTX_KIND[g.kind] || g.kind) + ' ' + fmtTok(g.tokens)).join(' · '));
+        lines.push(L('  指令与工具：', '  Instructions & tools: ') + fmtTok(instTok) + share(instTok));
+        lines.push('    ' + instGrps.map((g) => ctxKindLabel(g.kind) + ' ' + fmtTok(g.tokens)).join(' · '));
       }
       if (chatGrp && chatGrp.tokens > 0) {
-        lines.push('  对话历史：' + fmtTok(chatGrp.tokens) + share(chatGrp.tokens));
+        lines.push(L('  对话历史：', '  Conversation: ') + fmtTok(chatGrp.tokens) + share(chatGrp.tokens));
       }
       if (a.ctxMax > 0) {
         const freeTok = Math.max(0, a.ctxMax - a.ctxUsed);
-        lines.push('  可用：' + fmtTok(freeTok) + share(freeTok));
+        lines.push(L('  可用：', '  Free: ') + fmtTok(freeTok) + share(freeTok));
       }
       bdBlock = '\n' + lines.join('\n');
     }
-    const tipText = '上下文窗口：' + Number(a.ctxUsed).toLocaleString() +
-      (a.ctxMax ? ' / ' + Number(a.ctxMax).toLocaleString() + ' token（' + pct(f) + '）' : ' token') +
+    const tipText = L('上下文窗口：', 'Context window: ') + Number(a.ctxUsed).toLocaleString() +
+      (a.ctxMax ? ' / ' + Number(a.ctxMax).toLocaleString() + (isEn() ? ' tokens (' + pct(f) + ')' : ' token（' + pct(f) + '）') : ' tokens') +
       barLine +
       bdBlock +
-      (a.compactions ? '\n已自动压缩上下文 ' + a.compactions + ' 次（可在右侧 Statusline 面板查看压缩摘要）' : '\n尚未发生上下文压缩');
+      (a.compactions
+        ? L('\n已自动压缩上下文 ' + a.compactions + ' 次（可在右侧 Statusline 面板查看压缩摘要）', '\nAuto-compacted ' + a.compactions + 'x (view summary in Statusline panel)')
+        : L('\n尚未发生上下文压缩', '\nNo compaction yet'));
     return seg(key, ctxIcon(f, look), parts, tipText);
   };
 
   const cacheSeg = (a, look) => {
     if (a.cacheHit == null) return null;
     const parts = look.density === 'full' ? [fmtTok(a.cacheRead), pct(a.cacheHit) + ' hit'] : [pct(a.cacheHit) + ' hit'];
-    let tipText = '最近一次调用 Prompt 缓存命中率 ' + pct(a.cacheHit) +
-      '\n缓存读取：' + Number(a.cacheRead || 0).toLocaleString() + ' token';
-    if (a.cacheWrite > 0) tipText += '\n缓存写入：' + Number(a.cacheWrite).toLocaleString() + ' token';
+    let tipText = L('最近一次调用 Prompt 缓存命中率 ', 'Last call prompt cache hit: ') + pct(a.cacheHit) +
+      L('\n缓存读取：', '\nCache read: ') + Number(a.cacheRead || 0).toLocaleString() + (isEn() ? ' tokens' : ' token');
+    if (a.cacheWrite > 0) tipText += L('\n缓存写入：', '\nCache write: ') + Number(a.cacheWrite).toLocaleString() + (isEn() ? ' tokens' : ' token');
     return seg('cache', icon('cache', look), parts, tipText);
   };
 
   const callSegs = (a, sg, look) => {
     const out = [];
     if (a.ttftMs != null && sg.ttft !== false) {
-      out.push(seg('timing', icon('ttft', look), [(a.ttftMs / 1000).toFixed(1) + 's'], '最近一次调用首字延迟 (TTFT)'));
+      out.push(seg('timing', icon('ttft', look), [(a.ttftMs / 1000).toFixed(1) + 's'], L('最近一次调用首字延迟 (TTFT)', 'Last call time to first token (TTFT)')));
     }
     if (a.tps != null && sg.speed !== false) {
       out.push(seg('tokens', icon('speed', look), [Math.round(a.tps) + ' tok/s'],
-        '最近一次调用输出速度：' + Math.round(a.tps) + ' tok/s（输出 ' + fmtTok(a.outTokens) + ' token）'));
+        L('最近一次调用输出速度：' + Math.round(a.tps) + ' tok/s（输出 ' + fmtTok(a.outTokens) + ' token）',
+          'Last call output speed: ' + Math.round(a.tps) + ' tok/s (' + fmtTok(a.outTokens) + ' output tokens)')));
     }
     return out;
   };
 
-  // Always occupies layout space when idle so starting/stopping generation never jumps lines.
-  const runSeg = (idle) => {
-    const s = el('span', 'seg k-run' + (idle ? ' idle' : ''));
-    if (idle) s.setAttribute('aria-hidden', 'true');
-    s.append(el('span', 'pulse'), el('span', 'tx', 'running'));
+  // state: 'run', 'idle' (a grey pill) or 'unknown' (a cached snapshot: hidden, keeps its space).
+  // All three are as wide as "running", so starting/stopping generation never re-wraps the line.
+  const runSeg = (state) => {
+    const s = el('span', 'seg k-run' + (state === 'run' ? '' : ' ' + state));
+    if (state === 'unknown') s.setAttribute('aria-hidden', 'true');
+    s.append(el('span', 'pulse'), el('span', 'tx', state === 'idle' ? 'idle' : 'running'));
     return s;
   };
 
@@ -450,36 +502,46 @@
     const parts = [convNode];
     if (today != null) parts.push(dim(fmtUsd(today) + ' today'));
     const scope = v.isSub
-      ? '此子代理累计'
+      ? L('此子代理累计', 'Subagent total')
       : v.includesSubagents === false
-        ? '当前对话累计（不含子代理）'
-        : '当前对话累计（含子代理）';
-    let tipText = '按公开 API 标准价折算（非订阅实际扣费）\n' + scope + '：' + fmtUsdFine(v.costConv);
+        ? L('当前对话累计（不含子代理）', 'Conversation total (excl. subagents)')
+        : L('当前对话累计（含子代理）', 'Conversation total (incl. subagents)');
+    let tipText = L('按公开 API 标准价折算（非订阅实际扣费）\n', 'Estimated at public API rates (not subscription billing)\n') + scope + L('：', ': ') + fmtUsdFine(v.costConv);
     if (v.multiDay && v.costConvToday != null) {
-      tipText += '（其中今日 ' + fmtUsdFine(v.costConvToday) + '）';
+      tipText += L('（其中今日 ' + fmtUsdFine(v.costConvToday) + '）', ' (' + fmtUsdFine(v.costConvToday) + ' today)');
     }
     if (today != null) {
-      tipText += '\n今日全部对话：' + fmtUsdFine(today) + (todayCli > 0 ? '（含 agy CLI ' + fmtUsdFine(todayCli) + '）' : '');
+      tipText += L('\n今日全部对话：', '\nAll conversations today: ') + fmtUsdFine(today) +
+        (todayCli > 0 ? L('（含 agy CLI ' + fmtUsdFine(todayCli) + '）', ' (incl. agy CLI ' + fmtUsdFine(todayCli) + ')') : '');
     }
     if (v.costLast) {
-      tipText += '\n最近一次调用：' + fmtUsdFine(lastTotal) + '（输入 ' + fmtUsdFine(v.costLast.in) + ' · 缓存读 ' + fmtUsdFine(v.costLast.cache) +
-        (v.costLast.cw > 0 ? ' · 缓存写 ' + fmtUsdFine(v.costLast.cw) : '') +
-        ' · 输出 ' + fmtUsdFine(v.costLast.out) + '）';
+      tipText += L('\n最近一次调用：', '\nLast call: ') + fmtUsdFine(lastTotal) +
+        (isEn()
+          ? ' (in ' + fmtUsdFine(v.costLast.in) + ' · cache ' + fmtUsdFine(v.costLast.cache) +
+            (v.costLast.cw > 0 ? ' · write ' + fmtUsdFine(v.costLast.cw) : '') +
+            ' · out ' + fmtUsdFine(v.costLast.out) + ')'
+          : '（输入 ' + fmtUsdFine(v.costLast.in) + ' · 缓存读 ' + fmtUsdFine(v.costLast.cache) +
+            (v.costLast.cw > 0 ? ' · 缓存写 ' + fmtUsdFine(v.costLast.cw) : '') +
+            ' · 输出 ' + fmtUsdFine(v.costLast.out) + '）');
     }
     if (v.lastCallCostly && lastTotal > 0) {
       const m = v.lastCallMiss;
       if (m) {
-        tipText += '\n\n⚠ 高价提醒：最近一次调用缓存未命中（约 ' + Number(m.tok || 0).toLocaleString() +
-          ' token 未走缓存，走缓存可省约 ' + fmtUsdFine(m.usd) + '）\n原因：' + missExplain(m);
+        tipText += isEn()
+          ? '\n\n⚠ Cost alert: cache miss (~' + Number(m.tok || 0).toLocaleString() + ' uncached tokens; caching would save ~' + fmtUsdFine(m.usd) + ')\nCause: ' + missExplain(m)
+          : '\n\n⚠ 高价提醒：最近一次调用缓存未命中（约 ' + Number(m.tok || 0).toLocaleString() +
+            ' token 未走缓存，走缓存可省约 ' + fmtUsdFine(m.usd) + '）\n原因：' + missExplain(m);
       } else {
-        tipText += '\n\n⚠ 高价提醒：缓存已命中，本次费用较高主要来自长上下文或大量输出';
+        tipText += L('\n\n⚠ 高价提醒：缓存已命中，本次费用较高主要来自长上下文或大量输出', '\n\n⚠ Cost alert: cache hit — high cost mainly from long context or large output');
       }
     } else if (v.lastCallMiss) {
       const m = v.lastCallMiss;
-      tipText += '\n最近一次缓存未命中：多花约 ' + fmtUsdFine(m.usd) + '（' + missExplain(m) + '）';
+      tipText += isEn()
+        ? '\nLast cache miss: ~' + fmtUsdFine(m.usd) + ' extra (' + missExplain(m) + ')'
+        : '\n最近一次缓存未命中：多花约 ' + fmtUsdFine(m.usd) + '（' + missExplain(m) + '）';
     }
-    if (v.priceName) tipText += '\n匹配价目：' + v.priceName;
-    if (priceSource) tipText += '\n价格来源：' + (priceSource.startsWith('online') ? '在线价格表 ' + priceSource : '内置价格表');
+    if (v.priceName) tipText += L('\n匹配价目：', '\nPrice rule: ') + v.priceName;
+    if (priceSource) tipText += L('\n价格来源：', '\nPrice source: ') + (priceSource.startsWith('online') ? L('在线价格表 ', 'Online table ') + priceSource : L('内置价格表', 'Built-in table'));
     return seg('cost', icon('cost', look), parts, tipText);
   };
 
@@ -488,24 +550,62 @@
     const parts = [g.branch + (g.dirty ? '*' : '')];
     if (g.ahead || g.behind) parts.push((g.ahead ? '↑' + g.ahead : '') + (g.behind ? '↓' + g.behind : ''));
     if (g.added || g.deleted) parts.push(dim('+' + g.added + ' −' + g.deleted));
-    const tipText = 'Git 仓库：' + (path || g.branch) + (g.dirty ? '\n有未提交修改' : '\n工作区干净') +
-      (g.ahead || g.behind ? '\n领先 ' + g.ahead + ' · 落后 ' + g.behind + ' 个提交' : '') +
-      (g.added || g.deleted ? '\n相对 HEAD 变更：+' + g.added + ' −' + g.deleted + ' 行' : '');
+    const tipText = L('Git 仓库：', 'Git repo: ') + (path || g.branch) +
+      (g.dirty ? L('\n有未提交修改', '\nUncommitted changes') : L('\n工作区干净', '\nWorking tree clean')) +
+      (g.ahead || g.behind ? L('\n领先 ' + g.ahead + ' · 落后 ' + g.behind + ' 个提交', '\nAhead ' + g.ahead + ' · Behind ' + g.behind + ' commits') : '') +
+      (g.added || g.deleted ? L('\n相对 HEAD 变更：+' + g.added + ' −' + g.deleted + ' 行', '\nDiff vs HEAD: +' + g.added + ' −' + g.deleted + ' lines') : '');
     return seg('git', icon('git', look), parts, tipText);
   };
 
   const quotaOn = (sg) => (q) => (q.window === '5h' ? sg.quota_5h !== false : q.window === 'weekly' ? sg.quota_7d !== false : true);
-  const quotaSegs = (qs, look) => (qs || []).map((q) => {
+  const bankedTipFor = (bucketId) => {
+    const list = (data && Array.isArray(data.bankedResets)) ? data.bankedResets : [];
+    if (!list.length) return '';
+    const matched = bucketId
+      ? list.filter((r) => !Array.isArray(r.bucketIds) || !r.bucketIds.length || r.bucketIds.includes(bucketId))
+      : [];
+    if (!matched.length) return '';
+    const total = matched.reduce((s, r) => s + (Number(r.remainingCount) || 0), 0);
+    if (total <= 0) return '';
+    const soonest = matched.find((r) => r.expireMs)?.expireMs;
+    const expDate = soonest ? (new Date(soonest).getMonth() + 1) + '/' + new Date(soonest).getDate() : '';
+    const exp = expDate ? (isEn() ? ' (earliest exp ' + expDate + ')' : '（最近 ' + expDate + ' 到期）') : '';
+    return isEn() ? '\nBanked resets: ' + total + ' available' + exp : '\n储备重置：' + total + ' 次可用' + exp;
+  };
+  // Quota is read on demand (every 5 min after model use, hourly when idle), so say how old it is.
+  const quotaReadTip = () => {
+    const at = data && data.quotaAt;
+    if (!at) return '';
+    const d = new Date(at);
+    const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    return L('\n读数时间：' + hm + '（用过模型后约 5 分钟读一次，空闲时 1 小时一次）',
+      '\nRead at ' + hm + ' (every ~5 min after model use, hourly when idle)');
+  };
+  // Settings › quota number: "used" (default) or "left". The colour still follows the used share,
+  // so a nearly spent window turns red either way.
+  const quotaLeft = () => !!(data && data.opts && data.opts.quota_number === 'left');
+  const quotaSegs = (qs, look, label) => (qs || []).map((q, i) => {
     const key = q.used >= 0.9 ? 'crit' : q.used >= 0.7 ? 'warn' : 'quota';
-    const parts = [meter(q.used, look), pct(q.used), fmtReset(q.resetMs)];
+    const left = quotaLeft();
+    const shown = left ? Math.max(0, 1 - q.used) : q.used;
+    const parts = [meter(shown, look), pct(shown), fmtReset(q.resetMs)];
     if (q.window === 'weekly' && q.pace != null && Math.abs(q.pace) >= 0.01) {
-      parts.push(el('span', q.pace > 0 ? 'pace-hi' : 'pace-ok', (q.pace > 0 ? '↑' : '↓') + Math.round(Math.abs(q.pace) * 100) + '%'));
+      // Ahead of an even pace means used climbs faster, so remaining falls faster.
+      const arrow = (q.pace > 0) !== left ? '↑' : '↓';
+      parts.push(el('span', q.pace > 0 ? 'pace-hi' : 'pace-ok', arrow + Math.round(Math.abs(q.pace) * 100) + '%'));
     }
-    const label = q.window === '5h' ? '5h' : q.window === 'weekly' ? '7d' : q.window;
-    const tipText = (q.window === '5h' ? '5 小时额度' : '每周额度') + '已用 ' + (q.used * 100).toFixed(1) + '%' +
-      (q.resetMs ? '\n重置时间：' + new Date(q.resetMs).toLocaleString() : '') +
-      (q.pace != null ? '\n相对匀速进度：' + (q.pace > 0 ? '+' : '') + Math.round(q.pace * 100) + '%' : '');
-    return seg(key, el('span', 'tag', label), parts, tipText);
+    const win = q.window === '5h' ? '5h' : q.window === 'weekly' ? '7d' : q.window;
+    const tag = i === 0 && label ? label + ' ' + win : win;
+    const usedTxt = (q.used * 100).toFixed(1) + '%';
+    const amount = left
+      ? L('剩余 ' + (shown * 100).toFixed(1) + '%（已用 ' + usedTxt + '）', ' left: ' + (shown * 100).toFixed(1) + '% (' + usedTxt + ' used)')
+      : L('已用 ', ' used: ') + usedTxt;
+    const tipText = (label ? label + ' ' : '') +
+      (q.window === '5h' ? L('5 小时额度', '5h quota') : L('每周额度', 'Weekly quota')) + amount +
+      (q.resetMs ? L('\n重置时间：', '\nResets at: ') + new Date(q.resetMs).toLocaleString() : '') +
+      (q.pace != null ? L('\n相对匀速进度：', '\nPace vs even: ') + (q.pace > 0 ? '+' : '') + Math.round(q.pace * 100) + '%' : '') +
+      bankedTipFor(q.bucketId) + quotaReadTip();
+    return seg(key, el('span', 'tag', tag), parts, tipText);
   });
 
   // ---------------------------------------------------------------- subagent tree rows
@@ -514,8 +614,8 @@
     const extra = [];
     if (a.ttftMs != null) extra.push('TTFT ' + (a.ttftMs / 1000).toFixed(1) + 's');
     if (a.tps != null) extra.push(Math.round(a.tps) + ' tok/s');
-    const tipText = '子代理：' + (a.subType || 'subagent') + (a.subRole ? ' · ' + a.subRole : '') +
-      '\nID：' + a.id + (extra.length ? '\n最近调用：' + extra.join(' · ') : '');
+    const tipText = L('子代理：', 'Subagent: ') + (a.subType || 'subagent') + (a.subRole ? ' · ' + a.subRole : '') +
+      '\nID: ' + a.id + (extra.length ? L('\n最近调用：', '\nLast call: ') + extra.join(' · ') : '');
     const s = seg('agent', icon('agent', look), [a.subType || 'subagent', role], tipText);
     if (treeChar) s.prepend(el('span', 'tree', treeChar));
     return s;
@@ -523,22 +623,24 @@
 
   const subCostSeg = (a, look) => {
     if (!(a.cost > 0)) return null;
-    return seg('cost', icon('cost', look), [fmtUsd(a.cost)], '该子代理累计折算花费：' + fmtUsdFine(a.cost) + '（' + (a.calls || 0) + ' 次调用）');
+    return seg('cost', icon('cost', look), [fmtUsd(a.cost)],
+      L('该子代理累计折算花费：' + fmtUsdFine(a.cost) + '（' + (a.calls || 0) + ' 次调用）',
+        'Subagent estimated cost: ' + fmtUsdFine(a.cost) + ' (' + (a.calls || 0) + ' calls)'));
   };
 
   const subStateSeg = (a, look) => {
-    const tl = Array.isArray(a.timeline) && a.timeline.length ? '\n\n最近步骤：\n' + a.timeline.join('\n') : '';
+    const tl = Array.isArray(a.timeline) && a.timeline.length ? L('\n\n最近步骤：\n', '\n\nRecent steps:\n') + a.timeline.join('\n') : '';
     if (a.running) {
       if (a.waiting) {
-        const tipText = '等待你批准' + (a.currentStep ? '：' + a.currentStep : '') + tl;
+        const tipText = L('等待你批准', 'Waiting for approval') + (a.currentStep ? L('：', ': ') + a.currentStep : '') + tl;
         const g = seg('warn', el('span', 'pulse'), ['waiting'], tipText);
         g.classList.add('sst');
         return g;
       }
       const t0 = a.startedMs || 0;
       const text = t0 ? fmtDur(Date.now() - t0) : 'running';
-      const tipText = (a.currentStep ? '当前步骤：' + a.currentStep : '正在运行') +
-        (t0 ? '\n已运行：' + fmtDur(Date.now() - t0) : '') + tl;
+      const tipText = (a.currentStep ? L('当前步骤：', 'Current step: ') + a.currentStep : L('正在运行', 'Running')) +
+        (t0 ? L('\n已运行：', '\nElapsed: ') + fmtDur(Date.now() - t0) : '') + tl;
       const g = seg('run', el('span', 'pulse'), [text], tipText);
       g.classList.add('sst');
       const tx = t0 ? g.querySelector('.tx') : null;
@@ -547,18 +649,20 @@
     }
     const dur = a.startedMs && a.endedMs && a.endedMs > a.startedMs ? fmtDur(a.endedMs - a.startedMs) : '';
     const pieces = [dur ? 'done ' + dur : 'done', a.stepTotal ? a.stepTotal + ' steps' : ''];
-    const tipText = '子代理已完成' + (dur ? '（用时 ' + dur + '）' : '') + tl;
+    const tipText = L('子代理已完成', 'Subagent done') + (dur ? L('（用时 ' + dur + '）', ' (took ' + dur + ')') : '') + tl;
     const g = seg('muted', icon('done', look), pieces, tipText);
     g.classList.add('sst');
     return g;
   };
 
-  // Wraps only the invisible idle `running` placeholder in a zero-basis flex slot so it reserves
-  // space when there is room on the line without forcing an empty wrapped line in narrow panes.
-  // Visible `running` and subagent state pills wrap normally so they are never clipped.
+  // Wraps trailing status pills in a zero-basis flex slot whose skin margin/padding never forces
+  // an extra line. The main line's `running` / `idle` pill gets `live`: its min-width makes it
+  // wrap to the next line as a whole instead of being clipped (it has the same width in every
+  // state, so this never changes the line count). Subagent row status keeps clipping, because its
+  // elapsed-time text grows while it runs.
   const fillSlot = (node) => {
-    if (!node || !node.classList || !(node.classList.contains('k-run') && node.classList.contains('idle'))) return node;
-    const f = el('span', 'fill');
+    if (!node || !node.classList || (!node.classList.contains('k-run') && !node.classList.contains('sst'))) return node;
+    const f = el('span', node.classList.contains('sst') ? 'fill' : 'fill live');
     f.append(node);
     return f;
   };
@@ -610,6 +714,28 @@
     const primary = t.querySelector(':scope > span:not(.google-symbols)');
     return ((primary ? primary.textContent : t.textContent) || '').trim();
   };
+  // Same rules as QuotaKind in src/quota.rs: a group is third-party when its name says Claude,
+  // GPT, 3p or third, else Gemini when it says Gemini; bucket ids start with "gemini-" or "3p-".
+  const groupKind = (name) => {
+    const low = String(name || '').toLowerCase();
+    return /(claude|gpt|3p|third)/.test(low) ? '3p' : low.includes('gemini') ? 'gemini' : 'other';
+  };
+  // Settings › Quota source › Gemini, as gemini_quota in src/live/view.rs: every bucket whose id
+  // starts with "gemini-", from whichever group (agy-zh-pack PR #10), else every Gemini-named group.
+  const geminiQuota = (groups) => {
+    const pick = (keep) => {
+      const from = [], qs = [];
+      for (const g of groups) {
+        const bs = (g.buckets || []).filter((b) => keep(g, b));
+        if (bs.length) { from.push(g); qs.push(...bs); }
+      }
+      qs.sort((x, y) => (x.window === '5h' ? 0 : 1) - (y.window === '5h' ? 0 : 1));
+      return qs.length ? { qs, from } : null;
+    };
+    return pick((g, b) => /^gemini-/.test(String(b.bucketId || '').trim())) || pick((g) => groupKind(g.name) === 'gemini');
+  };
+  // The quota to show when the payload has no view for this conversation: the group of the
+  // selected model, or the Gemini quota when Settings pins it (labelled when not the model's).
   const homeQuota = (sel) => {
     const groups = (data && data.quotaGroups) || [];
     const s = String(sel || '').toLowerCase();
@@ -622,33 +748,44 @@
         }
       }
       if (!best) {
-        const is3p = /(claude|opus|sonnet|haiku|gpt)/.test(s);
-        best = groups.find((g) => {
-          const gn = String(g.name || '').toLowerCase();
-          return is3p ? /(claude|gpt|3p|third)/.test(gn) : gn.includes('gemini');
-        }) || null;
+        const kind = /(claude|opus|sonnet|haiku|gpt)/.test(s) ? '3p' : 'gemini';
+        best = groups.find((g) => groupKind(g.name) === kind) || null;
       }
     }
+    const pinned = data && data.opts && data.opts.quota_source === 'gemini' ? geminiQuota(groups) : null;
+    if (pinned) return { qs: pinned.qs, label: best && !pinned.from.includes(best) ? 'Gemini' : '' };
     const g = best || groups[0];
-    return g ? g.buckets : [];
+    return { qs: g ? g.buckets : [], label: '' };
+  };
+  // Current buckets for a cached view's quota: the group holding the same buckets, else the
+  // group of the selected model (what the fallback shows).
+  const freshQuota = (qs, box, label) => {
+    const ids = (qs || []).map((q) => q.bucketId).filter(Boolean);
+    const groups = (data && data.quotaGroups) || [];
+    const g = ids.length && groups.find((x) => ids.every((id) => (x.buckets || []).some((b) => b.bucketId === id)));
+    return g ? { qs: g.buckets, label: label || '' } : homeQuota(selectedModel(box));
   };
 
   const build = (paneId, box, look, optsExtra) => {
     const previewCompact = !!(optsExtra && optsExtra.compactCard);
-    const useCache = !(optsExtra && optsExtra.noCache);
     if (!data) return [line([seg('muted', null, ['waiting for agy-statusline sidecar…'])])];
     const o = data.opts || {};
     const sg = o.seg || {};
     const on = (k) => sg[k] !== false;
-    const v = (paneId && data.views && data.views[paneId]) || (useCache && paneId ? viewCache.get(paneId) : null);
+    let v = paneId && data.views ? data.views[paneId] : null;
+    // A conversation the payload does not carry yet (just switched to) is drawn from its cached
+    // snapshot. Only real bars (with a chat input) use it; side-panel previews pass their own payload.
+    const cached = !!(box && paneId && !(data.views && Object.hasOwn(data.views, paneId)) && viewCache.has(paneId));
+    if (cached) v = viewCache.get(paneId);
     const git = v && on('git') ? gitSeg(v.git, v.workspace, look) : null;
     if (!v || !v.main || !v.main.calls) {
       const items = [];
       const m = selectedModel(box);
       if (m && on('model')) items.push(seg('model', icon('model', look), [m]));
       items.push(git);
-      if (v && v.main && v.main.running && on('running')) items.push(runSeg(false));
-      items.push(...quotaSegs(homeQuota(m).filter(quotaOn(sg)), look));
+      if (v && v.main && on('running')) items.push(runSeg(v.main.running ? 'run' : 'idle'));
+      const hq = homeQuota(m);
+      items.push(...quotaSegs(hq.qs.filter(quotaOn(sg)), look, hq.label));
       if (on('today') && data.today) items.push(seg('cost', icon('cost', look), [dim(fmtUsd(data.today) + ' today')]));
       return [line(items)].filter(Boolean);
     }
@@ -661,9 +798,10 @@
       on('context') ? ctxSeg(a, look) : null,
       on('cache') ? cacheSeg(a, look) : null,
       on('cost') || showToday ? costSeg(v, showToday ? data.today : null, data.todayCli || 0, on('cost'), look, data.priceSource) : null,
-      !previewCompact && on('running') ? runSeg(!a.running) : null,
+      !previewCompact && on('running') ? runSeg(cached ? 'unknown' : a.running ? 'run' : 'idle') : null,
     ];
-    const l2 = [...callSegs(a, sg, look), ...quotaSegs((v.quota || []).filter(quotaOn(sg)), look)];
+    const quota = cached ? freshQuota(v.quota, box, v.quotaLabel) : { qs: v.quota, label: v.quotaLabel };
+    const l2 = [...callSegs(a, sg, look), ...quotaSegs((quota.qs || []).filter(quotaOn(sg)), look, quota.label)];
     const lines = [line(l1), line(l2)];
 
     if (!previewCompact && on('subagents') && Array.isArray(v.subs) && v.subs.length) {
@@ -678,7 +816,8 @@
           on('context') ? ctxSeg(s, look) : null,
           on('cache') ? cacheSeg(s, look) : null,
           on('cost') ? subCostSeg(s, look) : null,
-          on('running') || !s.running ? subStateSeg(s, look) : null,
+          // A cached running/waiting state may be long over; leave the cell empty until the push.
+          (on('running') || !s.running) && !(cached && s.running) ? subStateSeg(s, look) : null,
         ];
       });
       const hasCol = matrix.length ? matrix[0].map((_, c) => matrix.some((r) => r[c] != null)) : [];
@@ -762,19 +901,24 @@ ${PAL_CSS}
 .${BAR} .cells i.on{background:var(--kc)}
 .${BAR} .meter.thin{display:inline-block;width:32px;height:5px;border-radius:3px;background:var(--cell-off);overflow:hidden;margin-right:.22em}
 .${BAR} .meter.thin i{display:block;height:100%;border-radius:3px;background:var(--kc)}
-.${BAR} .meter.dial{display:inline-flex;width:13px;height:13px;margin-right:.18em;box-shadow:none;border:0;outline:0}
-.${BAR} .meter.dial svg,.${BAR} .gauge svg{width:100%;height:100%;display:block;transform:rotate(-90deg)}
+.${BAR} .meter.donut{display:inline-flex;width:13px;height:13px;margin-right:.18em}
+.${BAR} .meter.donut svg,.${BAR} .gauge svg{width:100%;height:100%;display:block;transform:rotate(-90deg)}
 .${BAR} .trk{fill:none;stroke:var(--cell-off);stroke-width:3.6}
 .${BAR} .arc{fill:none;stroke:var(--kc);stroke-width:3.6;stroke-linecap:round}
 .${BAR} .pulse{width:7px;height:7px;border-radius:50%;background:var(--kc);margin-right:.42em;animation:agyBarPulse 1.2s ease-in-out infinite}
 @keyframes agyBarPulse{0%,100%{opacity:1}50%{opacity:.25}}
 .${BAR} .ln > .fill{display:flex;flex:1 1 0;min-width:0;max-width:max-content;overflow:hidden}
+.${BAR} .ln > .fill.live{min-width:max-content}
 .${BAR} .fill > .seg{flex-shrink:0}
 .${BAR}[data-skin="pill"] .ln > .fill:not(:first-child){margin-left:-5px}
 .${BAR}[data-skin="pill"] .ln > .fill:not(:first-child) > .seg{margin-left:5px}
 .${BAR}[data-skin="powerline"] .ln > .fill:not(:first-child){margin-left:-.3em}
 .${BAR}[data-skin="powerline"] .ln > .fill > .seg{margin-left:0}
-.${BAR} .seg.k-run.idle{visibility:hidden;pointer-events:none}
+.${BAR} .seg.k-run.unknown{visibility:hidden;pointer-events:none}
+.${BAR} .seg.k-run.idle{--kc:var(--k-muted)}
+.${BAR} .seg.k-run.idle .pulse{animation:none;opacity:.55}
+.${BAR} .seg.k-run:not(.sst) > .tx{display:inline-block}
+.${BAR} .seg.k-run:not(.sst) > .tx::before{content:"running";display:block;height:0;overflow:hidden;visibility:hidden}
 .${BAR} .ln.sub > .seg[data-col]{box-sizing:border-box}
 .${BAR} .ln.sub > .seg.ph::before{visibility:hidden}
 .${BAR} .ln.sub > .seg.ph{background:none!important;clip-path:none!important}
@@ -798,6 +942,8 @@ ${PAL_CSS}
 .${BAR} .k-timing{--kc:var(--k-timing)} .${BAR} .k-tokens{--kc:var(--k-tokens)} .${BAR} .k-quota{--kc:var(--k-quota)}
 .${BAR} .k-git{--kc:var(--k-git)} .${BAR} .k-agent{--kc:var(--k-agent)} .${BAR} .k-cost{--kc:var(--k-cost)} .${BAR} .k-warn{--kc:var(--k-warn)}
 .${BAR} .k-crit{--kc:var(--k-crit)} .${BAR} .k-run{--kc:var(--k-run)} .${BAR} .k-muted{--kc:var(--k-muted)}
+html[data-agy-hide-toolbar="1"] [data-testid="titlebar-extension-shortcut"][data-sidecar-id="agy-statusline/statusline"],
+html[data-agy-hide-toolbar="1"] [data-testid="titlebar-extension-shortcut"][data-sidecar-id$="/statusline"][data-sidecar-path="/"]{display:none!important}
 .${TIP}{position:fixed;z-index:2147483600;pointer-events:none;box-sizing:border-box;max-width:min(420px,calc(100vw - 16px));
  padding:.38rem .62rem .42rem;border:1px solid var(--sep);border-radius:8px;background:var(--p-bg);box-shadow:0 6px 20px rgba(0,0,0,.18);
  font-family:"Google Sans Code","JetBrains Mono","Cascadia Mono","Cascadia Code",ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",monospace;
@@ -832,125 +978,75 @@ ${PAL_CSS}
     });
   };
 
-  const notifyPanes = () => {
-    if (typeof window.__agyBarPanes !== 'function') return;
-    const key = paneIds.join(',');
-    if (key === lastNotifiedPanes) return;
-    lastNotifiedPanes = key;
-    try { window.__agyBarPanes(JSON.stringify(paneIds)); } catch (e) {}
+  // Antigravity can float a small strip of its own (e.g. its quota / "% left" line) just above the
+  // input box, absolutely positioned so it takes no room, and it then covers the bottom line of the
+  // bar. When something inside the input box sticks out above its top edge, the bar keeps that much
+  // space below itself. Menus, popovers and anything taller than a strip are ignored, so opening the
+  // model menu does not move the bar. Checked at most once a second per bar.
+  const STRIP_MAX_H = 40;
+  const LIFT_MAX = 48;
+  // The snow overlay's dismiss button appears on hover far above the input. It isn't a strip.
+  const SKIP_STRIP = '[role="menu"],[role="listbox"],[role="dialog"],[role="tooltip"],[data-radix-popper-content-wrapper],[data-testid="holiday-snow-overlay"]';
+  // Only a positioned strip that is actually drawn counts: editor lines scrolled up out of view
+  // (normal flow, clipped by a scrolling ancestor) and invisible elements do not.
+  const floatsOut = (e, box) => {
+    const cs = getComputedStyle(e);
+    if (cs.position !== 'absolute' && cs.position !== 'fixed') return false;
+    if (cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+    for (let a = e.parentElement; a && a !== box; a = a.parentElement) {
+      const o = getComputedStyle(a);
+      if (o.overflowY !== 'visible' || o.overflowX !== 'visible') return false;
+    }
+    return true;
   };
-
-  const cacheViews = (payload) => {
-    const views = payload && payload.views;
-    if (!views) return;
-    for (const [id, v] of Object.entries(views)) {
-      if (!id || !v) continue;
-      if (viewCache.has(id)) viewCache.delete(id);
-      viewCache.set(id, v);
-      pendingSince.delete(id);
+  const fitAboveNative = (bar, box) => {
+    const now = Date.now();
+    if (bar._fitAt && now - bar._fitAt < 1000) return;
+    bar._fitAt = now;
+    let lift = 0;
+    if (!bar.hidden) {
+      const top = box.getBoundingClientRect().top;
+      let n = 0;
+      for (const e of box.querySelectorAll('*')) {
+        if (++n > 800) break;
+        const r = e.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1 || r.height > STRIP_MAX_H || r.top >= top - 1) continue;
+        if (e.closest(SKIP_STRIP) || !floatsOut(e, box)) continue;
+        lift = Math.max(lift, top - r.top);
+      }
     }
-    if (!pendingSince.size && pendingTimer) {
-      clearTimeout(pendingTimer);
-      pendingTimer = 0;
-    }
-    while (viewCache.size > VIEW_CACHE_MAX) {
-      viewCache.delete(viewCache.keys().next().value);
-    }
-  };
-
-  const schedulePendingFallback = (delayMs) => {
-    if (pendingTimer) return;
-    pendingTimer = setTimeout(() => {
-      pendingTimer = 0;
-      render(true);
-    }, Math.max(16, delayMs));
+    const want = lift >= 2 ? Math.min(Math.ceil(lift) + 2, LIFT_MAX) + 'px' : '';
+    if (bar.style.marginBottom !== want) bar.style.marginBottom = want;
   };
 
   const render = (force) => {
     if (!document.body) return;
     if (!style.isConnected) (document.head || document.documentElement).appendChild(style);
-    lastPathname = location.pathname;
+    const hideToolbar = !!(data && data.opts && data.opts.toolbar_shortcut === false);
+    if (document.documentElement) {
+      if (hideToolbar) document.documentElement.setAttribute('data-agy-hide-toolbar', '1');
+      else document.documentElement.removeAttribute('data-agy-hide-toolbar');
+    }
     const dark = isDark();
     const enabled = !data || !data.opts || data.opts.enabled !== false;
     const look = normLook(data && data.opts && data.opts.look);
     const list = bars();
-    trackedBoxes = list.map((x) => x.box);
-    paneIds = [...new Set(list.map((x) => x.id).filter(Boolean))].sort();
-    notifyPanes();
-    const now = Date.now();
+    const ids = [...new Set(list.map((x) => x.id).filter(Boolean))].sort();
+    if (ids.join() !== paneIds.join() && typeof window.__agyBarPanes === 'function') {
+      try { window.__agyBarPanes(JSON.stringify({ panes: ids })); } catch (e) {}
+    }
+    paneIds = ids;
     for (const { bar, box, id } of list) {
       bar.hidden = !enabled;
       applyLookAttrs(bar, look, dark);
-      const hasView = !!(id && ((data && data.views && data.views[id]) || viewCache.has(id)));
-      if (id && data && !hasView) {
-        let first = pendingSince.get(id);
-        if (first == null) {
-          first = now;
-          pendingSince.set(id, first);
-        }
-        const remain = COLD_SWITCH_GRACE_MS - (now - first);
-        if (remain > 0) {
-          if (bar._for !== id && bar.childElementCount) bar.replaceChildren();
-          bar._fresh = true;
-          bar._for = id;
-          schedulePendingFallback(remain);
-          continue;
-        }
-      } else if (id) {
-        pendingSince.delete(id);
-      }
+      fitAboveNative(bar, box);
       if (!force && !bar._fresh && bar._for === id) continue;
       bar._fresh = false;
       bar._for = id;
       bar.replaceChildren(...build(id, box, look, null));
       alignCols(bar);
     }
-    for (const id of [...pendingSince.keys()]) {
-      if (!paneIds.includes(id)) pendingSince.delete(id);
-    }
     tipAfterRender();
-  };
-
-  const scheduleObsRender = () => {
-    if (obsFrame) return;
-    obsFrame = requestAnimationFrame(() => {
-      obsFrame = 0;
-      render(false);
-    });
-  };
-
-  const startObserver = () => {
-    if (observer || typeof MutationObserver !== 'function' || !document.body) return;
-    if (document.getElementById('panel-overview')) return;
-    observer = new MutationObserver((muts) => {
-      if (obsFrame) return;
-      if (location.pathname !== lastPathname || trackedBoxes.some((b) => !b.isConnected)) {
-        scheduleObsRender();
-        return;
-      }
-      for (const m of muts) {
-        if (m.type === 'attributes') {
-          scheduleObsRender();
-          return;
-        }
-        const t = m.target;
-        if (t && t.closest && (t.closest('.' + BAR) || t.closest('.' + TIP))) continue;
-        for (const n of m.addedNodes) {
-          if (n.nodeType !== 1 || n.classList.contains(BAR) || n.classList.contains(TIP)) continue;
-          if ((n.matches && (n.matches(INPUT) || n.matches(PANE))) ||
-              (n.querySelector && (n.querySelector(INPUT) || n.querySelector(PANE)))) {
-            scheduleObsRender();
-            return;
-          }
-        }
-      }
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['data-cascade-id'],
-    });
   };
 
   const onHide = () => hideTip();
@@ -973,10 +1069,27 @@ ${PAL_CSS}
     window.removeEventListener('blur', onHide);
   };
 
+  // A conversation switch re-renders within ~100ms instead of waiting for the 1s tick. Mutations
+  // inside our own bars are ignored, and the check only rebuilds bars whose conversation changed.
+  const paneChanged = () => bars().some(({ bar, id }) => bar._fresh || bar._for !== id);
+  const onMutations = (records) => {
+    if (paneCheck) return;
+    const foreign = records.some((r) => {
+      const t = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+      return !(t && t.closest && t.closest('.' + BAR + ', .' + TIP));
+    });
+    if (!foreign) return;
+    paneCheck = setTimeout(() => {
+      paneCheck = 0;
+      if (paneChanged()) render(false);
+    }, 100);
+  };
+
   const start = () => {
     bindTipListeners();
     render(true);
-    startObserver();
+    observer = new MutationObserver(onMutations);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-cascade-id'] });
     let ticks = 0;
     timer = setInterval(() => {
       ticks++;
@@ -985,20 +1098,24 @@ ${PAL_CSS}
     }, 1000);
   };
 
+  const PALETTE_DESC_EN = {
+    cometix: 'Default · deeper Catppuccin',
+    mono: 'Monochrome · alerts only',
+  };
   window.__agyBar = {
-    PALETTES: Object.entries(PALETTE_DEFS).map(([id, [name, desc]]) => ({ id, name, desc })),
+    PALETTES: Object.entries(PALETTE_DEFS).map(([id, [name, desc]]) => ({ id, name, desc, descEn: PALETTE_DESC_EN[id] || desc })),
     missExplain,
-    update(payload) { data = payload; cacheViews(payload); render(true); },
+    update(payload) { data = payload; rememberViews(payload); render(true); },
     destroy() {
+      document.removeEventListener('DOMContentLoaded', start);
       clearInterval(timer);
-      clearTimeout(pendingTimer);
-      pendingTimer = 0;
-      if (obsFrame) { cancelAnimationFrame(obsFrame); obsFrame = 0; }
-      if (observer) { observer.disconnect(); observer = null; }
+      clearTimeout(paneCheck);
+      if (observer) observer.disconnect();
       hideTip();
       unbindTipListeners();
       if (tip.el) tip.el.remove();
       document.querySelectorAll('.' + BAR).forEach((b) => b.remove());
+      if (document.documentElement) document.documentElement.removeAttribute('data-agy-hide-toolbar');
       style.remove();
       delete window.__agyBar;
     },
@@ -1011,7 +1128,7 @@ ${PAL_CSS}
       const look = normLook(lookOverride || (payload && payload.opts && payload.opts.look));
       container.classList.add(BAR);
       applyLookAttrs(container, look, dark);
-      container.replaceChildren(...build(id, null, look, { ...(optsExtra || {}), noCache: true }));
+      container.replaceChildren(...build(id, null, look, optsExtra || null));
       alignCols(container);
       data = prev;
       tipAfterRender();

@@ -22,6 +22,7 @@ const STYLES_CSS: &str = include_str!("../web/styles.css");
 const APP_JS: &str = include_str!("../web/app.js");
 const PRELOAD_JS: &str = include_str!("../web/preload.js");
 const BAR_JS: &str = include_str!("../web/bar.js");
+const SEASON_JS: &str = include_str!("../web/season.js");
 const FONT_GOOGLE_SANS_CODE: &[u8] = include_bytes!("../web/fonts/google-sans-code-latin.woff2");
 const FONT_GOOGLE_SANS_FLEX: &[u8] = include_bytes!("../web/fonts/google-sans-flex-latin.woff2");
 
@@ -208,6 +209,9 @@ fn handle_client(stream: TcpStream, ui_token: String) {
         }
         ("GET", "/bar.js") => {
             send_response(stream, 200, "application/javascript; charset=utf-8", BAR_JS.as_bytes());
+        }
+        ("GET", "/season.js") => {
+            send_response(stream, 200, "application/javascript; charset=utf-8", SEASON_JS.as_bytes());
         }
         ("GET", "/fonts/google-sans-code-latin.woff2") => {
             send_response_with_cache(
@@ -425,12 +429,13 @@ fn handle_client(stream: TcpStream, ui_token: String) {
             let prev_ui_zh = load_config(&plugin_data).ui_zh;
             let cfg = apply_config_patch(&plugin_data, patch);
             if let Some(shared) = LIVE.get() {
-                if cfg.ui_zh != prev_ui_zh
-                    && let Ok(mut s) = shared.0.lock()
-                {
-                    s.ui_zh_paused = false;
-                    s.ui_zh_pause_rev += 1;
-                    s.ui_zh_pause_origin = None;
+                if let Ok(mut s) = shared.0.lock() {
+                    s.season = cfg.season.clone();
+                    if cfg.ui_zh != prev_ui_zh {
+                        s.ui_zh_paused = false;
+                        s.ui_zh_pause_rev += 1;
+                        s.ui_zh_pause_origin = None;
+                    }
                 }
                 if let Some(en) = toggle_sync {
                     updater::apply_remote_cache_to_shared(&plugin_data, shared, en);
@@ -444,6 +449,35 @@ fn handle_client(stream: TcpStream, ui_token: String) {
             Ok(target) => {
                 let out = serde_json::to_vec(&json!({ "ok": true, "target": target })).unwrap_or_default();
                 send_response(stream, 200, "application/json", &out);
+            }
+            Err(e) => {
+                let out = serde_json::to_vec(&json!({ "ok": false, "error": e })).unwrap_or_default();
+                send_response(stream, 500, "application/json", &out);
+            }
+        },
+        ("POST", "/api/mac-launcher/create") => match relaunch::create_mac_launcher(&plugin_data) {
+            Ok(launcher) => {
+                let out = serde_json::to_vec(&json!({ "ok": true, "launcher": launcher })).unwrap_or_default();
+                send_response(stream, 200, "application/json", &out);
+            }
+            Err(e) => {
+                let out = serde_json::to_vec(&json!({ "ok": false, "error": e })).unwrap_or_default();
+                send_response(stream, 500, "application/json", &out);
+            }
+        },
+        ("POST", "/api/mac-launcher/remove") => match relaunch::remove_mac_launcher(&plugin_data) {
+            Ok(launcher) => {
+                let out = serde_json::to_vec(&json!({ "ok": true, "launcher": launcher })).unwrap_or_default();
+                send_response(stream, 200, "application/json", &out);
+            }
+            Err(e) => {
+                let out = serde_json::to_vec(&json!({ "ok": false, "error": e })).unwrap_or_default();
+                send_response(stream, 500, "application/json", &out);
+            }
+        },
+        ("POST", "/api/mac-launcher/reveal") => match relaunch::reveal_mac_launcher() {
+            Ok(()) => {
+                send_response(stream, 200, "application/json", br#"{"ok":true}"#);
             }
             Err(e) => {
                 let out = serde_json::to_vec(&json!({ "ok": false, "error": e })).unwrap_or_default();
@@ -470,9 +504,12 @@ static LIVE: std::sync::OnceLock<crate::live::SharedRef> = std::sync::OnceLock::
 fn start_live(panel_port: u16) {
     let app_data = find_app_data_dir();
     let plugin_data = find_plugin_data_dir(&app_data);
+    let init_cfg = load_config(&plugin_data);
     let shared: crate::live::SharedRef = std::sync::Arc::default();
     if let Ok(mut s) = shared.0.lock() {
         s.panel_port = panel_port;
+        s.ui_zh = init_cfg.ui_zh;
+        s.season = init_cfg.season;
     }
     let _ = LIVE.set(shared.clone());
 

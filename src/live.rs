@@ -16,7 +16,8 @@
 use crate::call::{Call, CtxBreakdown, CtxItem, DedupSet, ModelAgg, ModelId, Tokens};
 use crate::cli_usage::{CliScanner, CliSnapshot, apply_cli_delta};
 use crate::config::{
-    Config, OnlinePrices, find_app_data_dir, find_cli_data_dir, find_plugin_data_dir, load_config, write_atomic,
+    Config, OnlinePrices, SeasonTheme, find_app_data_dir, find_cli_data_dir, find_plugin_data_dir, load_config,
+    write_atomic,
 };
 use crate::convdb::{self, ConvMeta, DbSig, DirStamp};
 use crate::day::LocalDay;
@@ -526,6 +527,9 @@ pub struct Shared {
     pub rev: u64,
     /// Pages currently connected over CDP (page id → url), for the settings panel.
     pub pages: HashMap<String, String>,
+    /// Whether each connected page's document is hidden (minimized or in the background); the
+    /// quota is read less often while every window is (see `tick::quota_due`).
+    pub page_hidden: HashMap<String, bool>,
     /// Swarm panel iframes currently connected over CDP for optional Chinese UI.
     pub swarm_frames: HashSet<String>,
     /// Bound HTTP port of this sidecar's UI panel (used to auto-reload stuck "plugin unavailable" iframes).
@@ -539,6 +543,8 @@ pub struct Shared {
     pub hook_events: Vec<(String, String)>,
     /// Mirrors `config.ui_zh` for the CDP threads.
     pub ui_zh: bool,
+    /// Mirrors `config.season` for the CDP threads (injected on demand when enabled).
+    pub season: SeasonTheme,
     /// Temporary English override (Ctrl+Alt+E / Ctrl+Option+E or panel button), synced across pages & Swarm frames.
     pub ui_zh_paused: bool,
     pub ui_zh_pause_rev: u64,
@@ -554,6 +560,12 @@ pub struct Shared {
     pub running: usize,
     /// Conversations the side panel asked about, with the time of its last poll.
     pub panel: HashMap<String, Instant>,
+    /// One-time notice to show at the bottom of a visible window (after an automatic update);
+    /// cleared once a window showed it.
+    pub toast: Option<String>,
+    /// When a page last took the notice to try showing it, so only one page tries at a time (a
+    /// page that dies mid-try frees it after a few seconds).
+    pub toast_claim: Option<Instant>,
     pub wake: bool,
     /// Set on interactive pane switches so the engine skips its 250ms hook coalescing gap.
     pub urgent_wake: bool,
@@ -787,6 +799,7 @@ fn init_usage_store(app_data: PathBuf, plugin_data: PathBuf, shared: SharedRef) 
                 };
                 write_snapshot(file);
                 if changed {
+                    note_model_use();
                     wake(&shared);
                 }
             }
@@ -796,6 +809,28 @@ fn init_usage_store(app_data: PathBuf, plugin_data: PathBuf, shared: SharedRef) 
 }
 
 // ---------------------------------------------------------------- engine
+
+/// Bumped whenever a model may have been used (a hook, a conversation's step count moved, new
+/// `agy CLI` calls). The quota only changes with use, so it is read sooner after a bump.
+static USE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_model_use() {
+    USE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn model_use_gen() -> u64 {
+    USE_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Only numerical quota windows can be shown as percentages or sampled for history.
+fn quota_window(bucket: &Value) -> Option<(&str, f64)> {
+    if bucket["disabled"].as_bool() == Some(true) {
+        return None;
+    }
+    let window = bucket["window"].as_str()?;
+    let remaining = bucket["remainingFraction"].as_f64()?;
+    (!window.is_empty() && (0.0..=1.0).contains(&remaining)).then_some((window, remaining))
+}
 
 pub struct Engine {
     ls: LsClient,
@@ -812,8 +847,19 @@ pub struct Engine {
     sub_done: HashMap<String, i64>,
     sub_steps: HashMap<String, SubStepCache>,
     quota: Value,
-    quota_at: Option<Instant>,
+    /// When the quota in hand was read (0 = never).
     quota_at_ms: i64,
+    /// When it was last asked for, whatever came of it (see `tick::quota_due`).
+    quota_ask_ms: i64,
+    /// After a failed read: when to retry (0 = follow the normal schedule), and how many retries ran.
+    quota_retry_ms: i64,
+    quota_retries: u32,
+    /// The latest bucket reset time a read was made for (one read per reset).
+    quota_reset_asked: i64,
+    /// [`USE_GEN`] when the quota was last asked for: a different value means the model was used since.
+    quota_use_gen: u64,
+    /// Every connected window is hidden (minimized or in the background).
+    windows_hidden: bool,
     account: Option<AccountInfo>,
     user_status_at: Option<Instant>,
     summaries_at: Option<Instant>,
@@ -832,9 +878,8 @@ pub struct Engine {
     /// Workspace path → (when read, git status).
     git: HashMap<String, (Instant, Option<GitInfo>)>,
     last_error: Option<String>,
-    /// A hook fired since the last summaries/quota refresh (refreshed sooner, but rate-limited).
+    /// A hook fired since the last summaries refresh (refreshed sooner, but rate-limited).
     summaries_poke: bool,
-    quota_poke: bool,
     /// Conversation id → (annotation file mtime, title and last view), refreshed every 10s.
     annotations: HashMap<String, (i64, Annotation)>,
     /// Copy-on-write mtime index of `annotations`, shared with off-lock scans without cloning titles.
@@ -867,8 +912,13 @@ impl Engine {
             sub_done: HashMap::new(),
             sub_steps: HashMap::new(),
             quota: Value::Null,
-            quota_at: None,
             quota_at_ms: 0,
+            quota_ask_ms: 0,
+            quota_retry_ms: 0,
+            quota_retries: 0,
+            quota_reset_asked: 0,
+            quota_use_gen: 0,
+            windows_hidden: false,
             account: None,
             user_status_at: None,
             summaries_at: None,
@@ -883,7 +933,6 @@ impl Engine {
             git: HashMap::new(),
             last_error: None,
             summaries_poke: false,
-            quota_poke: false,
             annotations: HashMap::new(),
             annotation_mtimes: Arc::new(HashMap::new()),
             annotations_recent: Vec::new(),
@@ -913,7 +962,9 @@ impl Engine {
             if added >= PRELOAD_BAR_VIEWS {
                 break;
             }
-            if !self.convs.contains_key(&cid) && !self.summaries.contains_key(&cid) {
+            // Only conversations loaded in memory: unloaded/evicted ones would produce empty
+            // views, which `rememberViews` in bar.js takes as "drop the cached snapshot".
+            if !self.convs.get(&cid).is_some_and(|c| c.loaded_once) {
                 continue;
             }
             if ids.insert(cid) {
@@ -927,9 +978,7 @@ impl Engine {
         self.hooks.insert(conv.to_string(), HookState { event: event.to_string(), at_ms: now_ms() });
         self.dirty.insert(conv.to_string());
         // Agent teams fire hooks many times a second; `plan_status` rate-limits these refreshes.
-        if event == "Stop" {
-            self.quota_poke = true;
-        }
+        note_model_use();
         self.summaries_poke = true;
     }
 
@@ -991,6 +1040,9 @@ impl Engine {
             if let Some(prev) = self.summaries.get(id) {
                 if prev.step_count != next.step_count || prev.status != next.status {
                     self.dirty.insert(id.clone());
+                }
+                if prev.step_count != next.step_count {
+                    note_model_use();
                 }
                 if prev.active() && !next.active() {
                     self.sub_done.insert(id.clone(), now);
@@ -1167,15 +1219,8 @@ impl Engine {
     fn apply_quota(&mut self, j: Value) {
         self.quota = j.get("response").cloned().unwrap_or(j);
         self.quota_at_ms = now_ms();
-        self.quota_at = Some(Instant::now());
-        self.quota_poke = false;
-    }
-
-    fn apply_user_status(&mut self, j: Option<&Value>) {
-        if let Some(acct) = j.and_then(account_from_user_status) {
-            self.account = Some(acct);
-        }
-        self.user_status_at = Some(Instant::now());
+        self.quota_retry_ms = 0;
+        self.quota_retries = 0;
     }
 
     /// Index in `conv.calls` where conversation `id`'s own calls begin, excluding any prefix
@@ -1299,17 +1344,13 @@ impl Engine {
         for g in self.quota["groups"].as_array().into_iter().flatten() {
             let name = g["displayName"].as_str().unwrap_or("");
             for b in g["buckets"].as_array().into_iter().flatten() {
-                let window = b["window"].as_str().unwrap_or("");
-                let Some(rem) = b["remainingFraction"].as_f64() else { continue };
+                let Some((window, rem)) = quota_window(b) else { continue };
                 let reset_ms = b["resetTime"].as_str().and_then(parse_ts).unwrap_or(0);
-                if window.is_empty() || !(0.0..=1.0).contains(&rem) {
-                    continue;
-                }
                 out.push(QuotaBucketSample {
                     id: quota_group_id(name, window),
                     name: name.to_string(),
                     window: window.to_string(),
-                    used: (1.0 - rem).clamp(0.0, 1.0),
+                    used: 1.0 - rem,
                     reset_ms,
                 });
             }
@@ -1572,7 +1613,7 @@ pub fn run(shared: SharedRef) {
     let mut last_usage_sync: Option<Instant> = None;
     loop {
         let tick_started = Instant::now();
-        let (panes, interest, events, online_prices) = {
+        let (panes, interest, events, online_prices, hidden) = {
             let (m, _) = &*shared;
             m.lock()
                 .map(|mut s| {
@@ -1580,7 +1621,9 @@ pub fn run(shared: SharedRef) {
                     s.panel.retain(|_, at| at.elapsed() < Duration::from_secs(15));
                     let mut interest = panes.clone();
                     interest.extend(s.panel.keys().cloned());
-                    (panes, interest, std::mem::take(&mut s.hook_events), s.online_prices.clone())
+                    // Without a debug port there is no way to tell: count as visible.
+                    let hidden = !s.page_hidden.is_empty() && s.page_hidden.values().all(|h| *h);
+                    (panes, interest, std::mem::take(&mut s.hook_events), s.online_prices.clone(), hidden)
                 })
                 .unwrap_or_default()
         };
@@ -1616,6 +1659,7 @@ pub fn run(shared: SharedRef) {
                 if panes.iter().any(|id| !eng.summaries.contains_key(id)) {
                     eng.summaries_poke = true;
                 }
+                eng.windows_hidden = hidden;
                 eng.plan_status()
             })
         };
@@ -1640,8 +1684,10 @@ pub fn run(shared: SharedRef) {
                 }
                 let running = eng.summaries.values().filter(|s| s.active()).count();
                 let ui_zh = cfg.ui_zh;
+                let season = cfg.season.clone();
                 set_status(&shared, |s| {
                     s.ui_zh = ui_zh;
+                    s.season = season;
                     s.running = running;
                 });
                 let clock = Clock::read();
@@ -2085,6 +2131,7 @@ mod tests {
         let cfg = test_support::view_config();
         let clock = test_support::clock();
         let (a, b, unprobed) = (test_support::uuid(1), test_support::uuid(2), test_support::uuid(3));
+        let not_loaded = test_support::uuid(4);
         eng.summaries.insert(
             a.clone(),
             Summary { modified_ms: clock.now - 1_000, workspace_path: Some("/ws/a".into()), ..Default::default() },
@@ -2107,15 +2154,25 @@ mod tests {
                 ..Default::default()
             },
         );
+        eng.summaries.insert(
+            not_loaded.clone(),
+            Summary {
+                modified_ms: clock.now - 500,
+                workspace_path: Some("/ws/not-loaded".into()),
+                ..Default::default()
+            },
+        );
         // Probed non-git repo stores `None`, which overrides `summary.branch`.
         eng.git.insert("/ws/non-git".into(), (Instant::now(), None));
         eng.convs.insert(a.clone(), Conv { loaded_once: true, ..Default::default() });
         eng.convs.insert(b.clone(), Conv { loaded_once: true, ..Default::default() });
+        eng.convs.insert(unprobed.clone(), Conv { loaded_once: true, ..Default::default() });
 
         let ids = eng.bar_payload_ids(&HashSet::from([a.clone()]), clock.now);
         assert!(ids.contains(&a));
         assert!(ids.contains(&b), "recent loaded conversation should be preloaded");
         assert!(ids.contains(&unprobed));
+        assert!(!ids.contains(&not_loaded), "unloaded conversation must not push an empty view");
 
         let payload = eng.build_payload(&ids, &cfg, None, clock);
         assert_eq!(payload.views[&b].git.as_ref().map(|g| g.branch.as_str()), Some("feat/fast"));
@@ -2126,5 +2183,64 @@ mod tests {
         assert!(plan.git.contains(&"/ws/a".to_string()));
         assert!(plan.git.contains(&"/ws/b".to_string()));
         assert!(!plan.git.contains(&"/ws/non-git".to_string()), "freshly probed workspace is not re-probed");
+    }
+
+    #[test]
+    fn quota_skips_disabled_buckets_and_parses_banked_resets() {
+        let mut eng = Engine::new(LsClient::new("127.0.0.1:9", "", false));
+        eng.quota = json!({
+            "groups": [{
+                "displayName": "Gemini Models",
+                "description": "Gemini 4 Neon",
+                "buckets": [
+                    { "bucketId": "b-5h", "window": "5h", "remainingFraction": 0.4, "resetTime": "2026-12-09T05:00:00Z" },
+                    { "bucketId": "b-off", "window": "weekly", "remainingFraction": 1.0, "disabled": true }
+                ]
+            }],
+            "bankedResets": [
+                {
+                    "resetId": "r-late",
+                    "displayLabel": "Bonus reset",
+                    "expireTime": "2027-01-15T00:00:00Z",
+                    "claimable": false,
+                    "ineligibleReason": "USAGE_BELOW_THRESHOLD",
+                    "remainingCount": 1,
+                    "bucketIds": ["b-5h"]
+                },
+                {
+                    "resetId": "r-empty",
+                    "remainingCount": 0,
+                    "claimable": false
+                },
+                {
+                    "resetId": "r-soon",
+                    "expireTime": "2026-12-20T00:00:00Z",
+                    "claimable": true,
+                    "remainingCount": 2,
+                    "bucketIds": ["b-5h"]
+                }
+            ]
+        });
+        let samples = eng.quota_bucket_samples();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].window, "5h");
+
+        let clock = test_support::clock();
+        let cfg = test_support::view_config();
+        let payload = eng.build_payload(&HashSet::new(), &cfg, None, clock);
+        assert_eq!(payload.quota_groups.len(), 1);
+        assert_eq!(payload.quota_groups[0].buckets.len(), 1);
+        assert_eq!(payload.quota_groups[0].buckets[0].bucket_id.as_deref(), Some("b-5h"));
+
+        assert_eq!(payload.banked_resets.len(), 2);
+        assert_eq!(payload.banked_resets[0].label, "Gemini quota reset");
+        assert_eq!(payload.banked_resets[0].remaining_count, 2);
+        assert!(payload.banked_resets[0].claimable);
+        assert_eq!(payload.banked_resets[0].ineligible_reason, None);
+        assert_eq!(payload.banked_resets[1].label, "Bonus reset");
+        assert_eq!(payload.banked_resets[1].remaining_count, 1);
+        assert!(!payload.banked_resets[1].claimable);
+        assert_eq!(payload.banked_resets[1].ineligible_reason.as_deref(), Some("usage_below_threshold"));
+        assert!(payload.banked_resets[0].expire_ms < payload.banked_resets[1].expire_ms);
     }
 }

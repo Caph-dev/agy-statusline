@@ -4,18 +4,66 @@
 
 ## [Unreleased]
 
-## [v0.5.5] - 2026-12-15
+### 改进 (Improved)
+- **套餐变更后立即刷新额度**：每 5 分钟检查账号时，若发现同一账号升级或降级，当次就重新拉取额度，不必等到下一次额度轮询。积分余额变化不会额外触发刷新，也不会拆分账号的用量历史。
+
+### 修复 (Fixed)
+- **修复鼠标移过输入框上方时状态栏上下跳动**：状态栏不再为 Antigravity 原生雪花动画的关闭按钮留白，仍会为原生额度提示条让出空间。
+- **不再将缺失的额度比例显示为已用 0% 或剩余 100%**：状态栏和概览只展示有有效比例的额度窗口，真实的 0% 和 100% 仍正常显示。
+
+### 合并与定制 (Merged & Fork)
+- **合并上游 `BlueOcean223/agy-statusline` v0.5.6–v0.5.9 及后续未发布修复**：包含 Antigravity 2.39.0 / 2.40.0 适配、季节性输入框氛围主题、一行命令安装脚本、自动更新插件开关、额度已用/剩余切换与 Gemini 额度固定、粘性表头/圆环/窄窗格换行/切换对话延迟修复等，详见下方各版本记录。
+- **保留并合入本 fork 定制**：本地内置 Google Sans 字体（离线/受限网络可用）、Windows 中文字体回退修复（`Segoe UI Variable` / `Cascadia Mono` / `Microsoft YaHei`）、切换对话视图预加载与紧急唤醒、近期工作区 git 预热与分支回退，以及发行源与安装脚本指向 `Caph-dev/agy-statusline`。
+
+## [v0.5.9] - 2026-12-15
+
+### 新增 (Added)
+- **自动更新插件（`Settings → 更新与在线数据 → 自动更新插件`，默认关闭；参考 `agy-zh-pack` v2.0.35）**：打开后，新版本发布满 1 天才自动安装，期间若发版有问题可先撤回；安装走与「更新」按钮相同的流程（核对 `SHA256SUMS`、先备份再替换、Antigravity 自动重启 sidecar）。需要同时打开「自动检查插件更新」；版本信息超过 12 小时未刷新时先重新检查，同一版本安装失败后至少隔 6 小时再试（记录在 `plugin_data/agy-statusline/auto-update.json`），开发目录（`.git` 检出）不自动更新。自动安装完成后，等没有对话在运行（连续 30 秒）再重启插件进程，避免状态栏在回答中途闪一下，最多等 2 小时；手动点「更新」仍立即重启。重启后在一个前台窗口的底部提示一次「agy-statusline 已自动更新到 vX」，后台窗口不提示；`Settings` 的更新说明标注「已自动更新」；只在版本信息够新、到时间真的会装时才显示安装时间，不会出现已经过去的时间。未移植上游 v2.0.34 的逐个文件进度。
+- **额度数字可切换已用或剩余（`Settings → 输入框状态栏 → 额度数字`；参考 `agy-zh-pack` v2.0.33 / issue #12）**：选「剩余」后，状态栏与 `Overview` 的进度条和百分比改为剩下的比例，悬停提示写「剩余 X%（已用 Y%）」，每周额度的节奏箭头随之反向（用得比匀速快时剩余以 `↓` 表示，颜色不变）；颜色仍按已用比例变黄、变红。默认「已用」，与原先一致。
+- **额度来源可固定为 Gemini（`Settings → 输入框状态栏 → 额度来源`；参考 `agy-zh-pack` v2.0.33 / PR #10）**：默认「跟随模型」，显示当前对话所用模型那一组的额度；选「Gemini」后始终显示 Gemini 额度：和上游一样取所有 `bucketId` 以 `gemini-` 开头的额度窗口，不论在哪一组，Gemini 分成几组时都会显示全；没有 `bucketId` 时取名字是 Gemini 的组（名字里带 Claude、GPT、3p、third 的组不算，状态栏和后端用同一套规则）。当前模型是 Claude 或 GPT 时，状态栏第一个额度前标上「Gemini」，`Overview` 额度卡片另起一行显示当前模型那一组的额度；没有 Gemini 额度数据时仍跟随模型。
+
+## [v0.5.8] - 2026-12-13
 
 ### 改进与修复 (Fixed & Improved)
-- **内置 Google Sans 字体并修复 Windows 端字体回退异常**：
-  - 将官方 SIL OFL 1.1 可变字体 `Google Sans Code` 与 `Google Sans Flex`（Latin WOFF2，合计 ~84 KB）直接编译期嵌入二进制并由本地 sidecar `/fonts/` 不可变缓存路由分发，移除对 `fonts.googleapis.com` 外链与内联 `onload` 的依赖，彻底解决离线、网络受限或 CSP 下字体加载失败退化为 `Consolas` 的问题。
-  - 修复 `styles.css` 中 `--font` / `--mono` 与 `bar.js` 状态栏及悬停提示的跨平台字体栈，补全 `Segoe UI Variable`、`Cascadia Mono` 与 `Microsoft YaHei UI` / `Microsoft YaHei` 等中文字体回退，解决 Windows 上等宽区中文退化为新宋体（`NSimSun`）以及上游 `preload.js` 内联样式覆盖 `body` 字体的问题。
-- **修复用量表粘性表头、额度圆环外框、窄窗格裁切与切换对话延迟**：
-  - 修正用量明细表粘性表头（`border-collapse: separate` + `top: 0`），滚动时表格行不再穿透表头上方。
-  - 将状态栏圆环进度样式从 `.meter.ring` 重命名为 `.meter.dial` 并重置边框/阴影，避免命中宿主 Tailwind `.ring` 工具类出现方框。
-  - 仅对隐藏的空闲 `running` 占位使用零基准 `.fill` 槽位，避免运行中或子代理状态徽章在窄窗格下被裁切。
-  - 新增 `MutationObserver` + `__agyBarPanes` CDP 绑定、引擎紧急唤醒、近邻对话视图预加载与前端视图缓存，大幅降低切换对话时状态栏的更新延迟。
-- **更新发行源配置**：将自更新与文档发行链接指向 `Caph-dev/agy-statusline`。
+- **适配 Antigravity 2.40.0（参考 `agy-zh-pack` v2.0.29–v2.0.32）**：
+  - **只注入 Antigravity 主窗口，跳过内置浏览器页面**：2.40.0 的主窗口地址由 `https://127.0.0.1:<端口>/` 改为 `http://127.0.0.1:<端口>/`。原先 CDP 会注入调试端口上的所有页面（包括内置浏览器里打开的本地开发页面和任意网站）；现在 `src/cdp.rs` 只认本机后台的窗口：端口须属于 language_server（`ANTIGRAVITY_LS_ADDRESS`，或 `daemon/hub_*.json` 的文件名、`httpPort`、`httpsPort`），2.39 及以前的 `https` 主窗口和 2.40.0 的 `http` 主窗口都按端口核对。端口对不上的 `https://127.0.0.1` 页面（SSH 远程窗口，或内置浏览器里的本地 HTTPS 开发页面）先只读检查 `window.sshRemote.kind === 'ssh'`，是 SSH 远程窗口才注入，否则 60 秒内不再检查；比上游更严（上游对 https 一律放行）。没有发现文件、拿不到 HTTPS 端口时（2.35 以前的 language_server），https 页面照旧放行。调试端口通了 1 分钟仍认不出主窗口时，`Settings` 的 CDP 状态改为「no Antigravity main window recognized」，并在日志里记一次现有页面（本机页面只记源地址，其他网站只记协议）。
+  - **额度改为按需读取**：`RetrieveUserQuotaSummary` 不再一律每 3 分钟读一次，改为用过模型（hook、对话步数变化或 `agy CLI` 新调用）后每 5 分钟、所有窗口都在后台时每 15 分钟；没在用时每小时一次、在后台不读；到了某个额度的重置时间补读一次（读到的仍是已过期的周期时 2 分钟后再读，最多 3 次）；两次读取至少间隔 1 分钟，失败后 20 秒重试（最多 3 次）；系统时钟回拨时从当前时间重新计时。检测到换了账号（`GetUserStatus`，每 5 分钟）时立即丢弃手里上一个账号的额度读数并重新读取，避免把它记到新账号名下。一天不用约 24 次、后台不用 0 次（原先约 480 次）。窗口是否在后台由状态栏每秒的轮询一并上报；没开调试端口时按前台处理。状态栏额度悬停提示与 `Overview` 额度卡片显示读数时间。
+  - **换账号后按当前账号推算 cap**（移植上游 `lib/accounts.mjs`，新增 `src/accounts.rs`）：同一周期里用过别的账号时，周额度 cap 只用本账号在用时段的花费 ÷ 这些时段里增加的已用比例；时段按各账号的额度采样划分，`agy CLI` 登录其他账号期间（读 `antigravity-cli/log/cli-*.log` 的 `applyAuthResult` 登录记录，邮箱只在内存里算哈希）的 CLI 调用不计。本账号新增满 5% 才推 cap（不足 10% 标「很粗」），之前显示「cap：等待中（换过账号）」；历史周期同样按时段计算并以 `⇄` 标记，只显示本账号的花费；采样（保留 8 天）已过期、但每日记录里见过别的账号的那段时间不算给任何账号。CLI 日志只读完整的行，避免读到写了一半的邮箱。没换过账号的算法不变。
+  - **同步 2.40.0 中文词条**：合并上游新增的 24 条词条与 7 条正则规则（推迟对话、引导式模型选择、按量付费、Chrome 标签页控制、`Out of quota · resets in …`、`36% left` 等），`i18n/zh-CN.json` 共 4,149 条、`i18n/zh-CN.rules.json` 共 166 条；本地已有的译文保持不变。
+- **避免 Antigravity 自带的额度条盖住状态栏**：输入框里有元素以绝对定位浮出输入框上沿（如额度 / 剩余比例提示条）时，状态栏在下方让出相应空间（最多 48px，每秒检查一次）；只计绝对 / 固定定位且可见的元素，菜单、弹窗、高于 40px 的元素以及输入框内滚出视野的文字行都不计，打开模型菜单或输入长文本不会让状态栏跳动。
+- **`hooks.json` 格式检查**：新增单元测试校验 `hooks.json` 的结构（单个带 `enabled` 的 hook 组、只含 sidecar 处理的 4 个生命周期事件且一个不缺、每项为 `type: command` 并调用 `"bin/agy-statusline" hook`、`timeout` 为 1–30 秒），CI 中随 `cargo test` 在三平台运行。
+
+## [v0.5.7] - 2026-12-12
+
+### 改进与修复 (Fixed & Improved)
+- **修复用量表格表头吸顶后上方漏出滚动内容（#11）**：`.u-table-wrap` 与 `.sub-tbl-wrap` 去掉顶部内边距，使 `position: sticky` 的表头贴住滚动容器顶端；表头底部改由表头自身画一条分隔线（首行不再画上边框，避免未滚动时出现双线），被半遮住的行不再看起来像与表头重叠。
+- **修复「圆环」额度进度条外侧出现方框（#12）**：额度圆环的 class 由 `meter ring` 改为 `meter donut`，不再命中 Antigravity 页面中 Tailwind 的 `.ring` 工具类（1px `box-shadow` 描边）。
+- **修复 `running` 在行宽不足时被截断而不换行（#14）**：第一行末尾的状态改为始终显示：运行中为 `running`，空闲时为灰色的 `idle`，两者宽度相同（均按 `running` 的宽度排版）；该槽位带 `live` 类并以 `min-width: max-content` 参与折行，放不下时整体换到下一行，开始或结束生成都不会改变行数。子代理行末尾的状态（运行计时会随时间变长）仍保持原有的裁切行为。
+- **缩短切换会话时状态栏从简略样式到完整样式的延迟（#13）**：状态栏通过 `MutationObserver` 在约 100ms 内发现会话切换（原先最长 1 秒），并经新增的 CDP binding `__agyBarPanes` 立即通知 sidecar 刷新，不再等待每秒一次的窗格轮询；同时在页面内缓存最近 32 个会话的完整视图，切回尚未出现在推送数据中的会话时立即显示该快照；快照不显示运行状态与子代理计时，额度取当前数据，sidecar 推送到达后即以推送为准（推送中该会话没有调用时也会清掉对应快照）。
+
+## [v0.5.6] - 2026-12-11
+
+### 新增 (Added)
+- **可自定义季节与节日输入框氛围主题（`Theme → 季节与节日氛围`，默认关闭）**：新增独立按需注入的轻量 Canvas 动效引擎（`web/season.js`），提供 **季节向（6 套）**（春·落樱、春·细雨、夏·萤火、秋·枫叶、冬·初雪、冬夜·极光）与 **节日向（6 套）**（春节·瑞彩、端午·青粽、中秋·桂月、万圣节·幽夜、圣诞·暖冬、元旦·烟火）共 12 套明暗双版主题，并支持 **自动随历**（内置 2025–2040 春节/端午/中秋精确农历表及元旦/万圣节/圣诞公历窗）；对齐 Antigravity 原生冰封细节，新增严格裁切在输入框圆角内的**空态边角精绘层**（冰花霜蕨、樱枝、雨珠、竹影、秋枝、星座、红梅回纹、金桂、双角蛛网小蜘蛛、松枝冬青等），未输入内容时缓缓浮现、打字瞬间顺滑融化淡出；右侧 `Theme` 页提供带「空态 / 输入态」对比按钮的实时预览舞台、季节/节日分类切换以及 6 项细粒度控制（`Antigravity 原生动画` 自动隐藏/始终隐藏/保留、`氛围强度`、`飘落粒子动效`、`顶边光带与摆件`、`空态边角装饰`、`窗口失焦时暂停动画`），独立于状态栏开关生效且关闭时零脚本注入。
+- **一行命令安装与卸载脚本（`install.sh` / `install.ps1`）**：支持 macOS（`curl | bash`）与 Windows（PowerShell `irm | iex`，纯 ASCII 兼容 PowerShell 5.1+）自动解析最新 GitHub Release、校验 `SHA256SUMS`、安全安装与卸载（拒绝覆盖 `.git` 开发目录与符号链接，macOS 自动读取系统代理并移除隔离属性，Windows 支持热替换运行中二进制并默认保留 `plugin_data`）。
+- **macOS 可选调试启动器（`Antigravity (Statusline).app`，参考 `agy-zh-pack` PR #9 / `5d8b996`）**：支持在 `Settings → 语言与调试启动` 与 `install.sh` 中一键创建或移除位于 `~/Applications` 的纯 shell 轻量启动器（复制原版图标、`LSUIElement=true`，不改 `Antigravity.app` 本体与签名），拖到程序坞即可冷启动直接携带 `--remote-debugging-port=0`；移除或卸载前自动调用 `lsregister -u` 从 LaunchServices 注销，并支持在面板内一键「显示」定位至访达。
+
+## [v0.5.5] - 2026-12-09
+
+### 新增 (Added)
+- **右侧面板与状态栏悬停提示中英文切换（`panel_lang`）**：在 `Settings → 语言与调试启动` 新增「面板与状态栏提示语言」选项（`中文` / `English` / `跟随汉化`，默认保持 `中文`），即时切换整个右侧面板 5 个标签页及状态栏悬停提示语言并持久化至 `config.toml`。
+- **AI Credits 余额展示**：直接解析 `GetUserStatus` 返回的 `userTier.availableCredits`（零额外 RPC），有余额数据时在 `Overview` 额度卡片与 `Usage` 顶部账号栏展示可用点数及起用阈值状态。
+- **右侧辅助栏工具栏快捷入口与设置开关（`toolbar_shortcut`）**：在 `sidecars/statusline/sidecar.json` 中启用 `show_in_toolbar: true`，支持在 Antigravity 2.38+ 右上角标题栏一键开关 Statusline 侧边面板；并在 `Settings → 输入框状态栏` 提供「标题栏右上角快捷图标」即时显隐开关（持久化至 `config.toml`、默认开启，关闭时通过本地调试端口在全部窗口实时隐藏，不修改插件清单文件）。
+
+### 改进与修复 (Fixed & Improved)
+- **适配 Antigravity 2.39.0：同步 `preload.js`、引导式模型选择防误报、储备重置展示与中文词典升级**：
+  - **同步 2.39.0 官方 `web/preload.js`**：跟进宿主快捷键同步（`host-keybindings-change` 自动拦截匹配的宿主快捷键，避免侧边面板 iframe 与主窗口重复触发快捷键），以及新增的 `window.sidecar.ui.closeConversation()`、`addArtifactComment` 的 `id`/`fallbackConversationId`、`replaceArtifactComment()` 与 `onArtifactCommentRemoved()`。
+  - **兼容引导式模型选择（Guided Model Selection）与 `XHigh`/`Extra` 推理强度**：`modelMismatch` 放行 Gemini 与 Claude 的标准思考强度后缀（`low`/`medium`/`high`/`xhigh`/`max`/`minimal`/`thinking` 及 `(Extra)` ↔ `-xhigh`），避免开启 2.39.0「引导式模型选择」隐藏界面思考等级后出现误报黄字，同时继续捕获真实的灰测或静默模型替换（如 `gemini-3.8-flash-n`）。
+  - **适配 `RetrieveUserQuotaSummary` 禁用桶与储备重置（`bankedResets`）**：跳过 `disabled: true` 额度桶，防止已禁用配额被误计入或展示为 `0%`；解析 `bankedResets` 并在有可用储备重置时，于右侧面板 `Overview` 额度卡与状态栏额度悬停提示中展示剩余次数、最近到期时间与可用状态。
+  - **在线同步合并内置正则规则与 2.39.0 中文词典升级**：修复开启在线同步时远程 `zh-CN.rules.json` 覆盖本地新增正则规则的问题（改为与内置规则合并，远程优先、保留本地独有规则）；内置 `i18n/zh-CN.json` 合并上游 `agy-zh-pack`（`3ca00c8`）并增补 Antigravity 2.39.0 新文案至 4,125 条，`i18n/zh-CN.rules.json` 增至 159 条（覆盖对话延后处理 Snooze、收件箱“处理中”分区/自动解决/自动置顶、已有会话路由匹配、引导式模型选择、套餐与组织按量/预付额度、储备重置弹窗、智能体表情动画、语音听写语言、消息引用与分支对话、插件面板错误提示及 Swarm 新文案）；`i18n/translator.js` 升级至 v15，新增 `banked-resets-count` 语境覆盖。
+- **修复瞬态额度抖动误计「提前重置」与假周期（参考 `agy-zh-pack` `d465d39` / issue #7）**：后端短暂返回 0% 兜底周期随即恢复原周期时，自动撤销跨日/同日的假提前重置标记、假完结周期、零消耗过渡分段及异常采样点，避免周额度预测与每日明细出现误报的 `↺` 重置图标。
+- **SSH 远程窗口 CDP 隔离（适配 Antigravity 2.38+ 远程会话）**：通过官方 `window.sshRemote?.kind === 'ssh'` 识别远程 SSH 窗口，跳过本地输入框状态栏注入并阻止将远程 `cascadeId` 上报给本地 sidecar，同时保留该窗口的中文界面翻译功能。
+- **细化翻译器用户自定义内容排除名单（`USER_NAMED`）**：将 SSH 机器名（`conversation-hover-card-machine-name`）、凭据卡片主机名（`chat-credential-card-hosts`）与自定义智能体名称（`agent-selector-label` / `agent-selector-option`）纳入跳过列表，防止误译用户命名；同时在 `agent-selector-*` 内通过精准语境白名单保留内置固定文案（`Main Agent` / `Getting scripts...` / `New Agent Script`）的中文翻译。
 
 ## [v0.5.4] - 2026-12-04
 
@@ -144,8 +192,12 @@
 - 统一由实时引擎驱动右侧辅助面板，移除旧版 transcript 桥接代码。
 - 修复 Antigravity 重启后查找未加载对话、按模型列表匹配首页额度组、跟随系统明暗主题、`language_server` 断开后自动退出以及面板轮询同步等问题。
 
-[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.5...HEAD
-[v0.5.5]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.4...v0.5.5
+[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.9...HEAD
+[v0.5.9]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.8...v0.5.9
+[v0.5.8]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.7...v0.5.8
+[v0.5.7]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.6...v0.5.7
+[v0.5.6]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.5...v0.5.6
+[v0.5.5]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.4...v0.5.5
 [v0.5.4]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.3...v0.5.4
 [v0.5.3]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.2...v0.5.3
 [v0.5.2]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.1...v0.5.2

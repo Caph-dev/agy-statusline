@@ -262,6 +262,80 @@ impl BarLook {
     }
 }
 
+/// Seasonal & holiday visual atmosphere around the chat composer (injected on demand over CDP).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeasonTheme {
+    /// off | auto | spring | spring-rain | summer | autumn | winter | aurora
+    /// | spring-festival | dragon-boat | mid-autumn | halloween | christmas | new-year
+    pub theme: String,
+    /// subtle | normal | vivid
+    pub intensity: String,
+    /// How to handle Antigravity's built-in seasonal animations:
+    /// auto (hide while custom theme is on) | hide | keep
+    #[serde(alias = "native_snow")]
+    pub native_effects: String,
+    /// Render drifting particles (petals, rain, fireflies, leaves, snow, lanterns, fireworks, etc.).
+    pub particles: bool,
+    /// Render top-border ambient glow & rim accents (snowdrift, petals, moon, lanterns, ripples).
+    pub rim: bool,
+    /// Render inner-corner idle motifs (e.g. frost dendrites, cherry twigs, cobwebs) that melt away while typing.
+    pub idle_corners: bool,
+    /// Fully pause animation whenever the Antigravity window loses focus (instead of idling at 12fps).
+    pub pause_unfocused: bool,
+}
+
+impl Default for SeasonTheme {
+    fn default() -> Self {
+        Self {
+            theme: "off".into(),
+            intensity: "normal".into(),
+            native_effects: "auto".into(),
+            particles: true,
+            rim: true,
+            idle_corners: true,
+            pause_unfocused: false,
+        }
+    }
+}
+
+impl SeasonTheme {
+    pub fn sanitize(&mut self) {
+        const THEMES: &[&str] = &[
+            "off",
+            "auto",
+            "spring",
+            "spring-rain",
+            "summer",
+            "autumn",
+            "winter",
+            "aurora",
+            "spring-festival",
+            "dragon-boat",
+            "mid-autumn",
+            "halloween",
+            "christmas",
+            "new-year",
+        ];
+        const INTENSITIES: &[&str] = &["subtle", "normal", "vivid"];
+        const NATIVE_MODES: &[&str] = &["auto", "hide", "keep"];
+        if !THEMES.contains(&self.theme.as_str()) {
+            self.theme = "off".into();
+        }
+        if !INTENSITIES.contains(&self.intensity.as_str()) {
+            self.intensity = "normal".into();
+        }
+        if !NATIVE_MODES.contains(&self.native_effects.as_str()) {
+            self.native_effects = "auto".into();
+        }
+    }
+
+    /// True whenever `season.js` needs to be injected (custom theme is on or native effects are forced hidden).
+    pub fn is_active(&self) -> bool {
+        self.theme != "off" || self.native_effects == "hide"
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -274,18 +348,31 @@ pub struct Config {
     pub bar_enabled: bool,
     /// Dynamically update the sidecar tab title (Antigravity 2.38+ `window.sidecar.ui.setTabTitle`).
     pub dynamic_tab_title: bool,
+    /// Show the Statusline quick-toggle icon in the top-right Antigravity titlebar (2.38+, hidden via CDP when false).
+    pub toolbar_shortcut: bool,
     pub bar_segments: BarSegments,
     pub bar_look: BarLook,
+    pub season: SeasonTheme,
     /// Translate Antigravity's UI to Chinese (i18n/, from agy-zh-pack).
     pub ui_zh: bool,
+    /// Language for the statusline tooltips and side panel: `zh` | `en` | `auto` (follows `ui_zh`).
+    pub panel_lang: String,
     /// Behavior when Antigravity was launched without `--remote-debugging-port`: never | ask | auto.
     pub relaunch_mode: String,
     /// Periodically check GitHub Releases for new versions of agy-statusline.
     pub online_updates: bool,
+    /// Install a new release automatically once it has been out for a day (needs `online_updates`;
+    /// off by default, following `agy-zh-pack` v2.0.35).
+    pub auto_update: bool,
     /// Periodically sync i18n dictionary & prices.json from ncdeng/agy-zh-pack.
     pub online_data_sync: bool,
     /// Highlight single model calls at or above this USD threshold (0 disables the alert).
     pub costly_call_usd: f64,
+    /// Which quota group the status bar and the Overview card show: `auto` (the group the current
+    /// model counts against) | `gemini` (always the Gemini group), following `agy-zh-pack` v2.0.33.
+    pub quota_source: String,
+    /// Whether quota numbers show what is `used` (default) or what is `left`.
+    pub quota_number: String,
     pub models: Vec<ModelRule>,
 }
 
@@ -334,13 +421,19 @@ impl Default for Config {
             include_subagents: true,
             bar_enabled: true,
             dynamic_tab_title: true,
+            toolbar_shortcut: true,
             bar_segments: BarSegments::default(),
             bar_look: BarLook::default(),
+            season: SeasonTheme::default(),
             ui_zh: false,
+            panel_lang: "zh".into(),
             relaunch_mode: "never".into(),
             online_updates: true,
+            auto_update: false,
             online_data_sync: true,
             costly_call_usd: 0.50,
+            quota_source: "auto".into(),
+            quota_number: "used".into(),
             models: default_model_rules(),
         }
     }
@@ -353,19 +446,63 @@ pub struct ConfigPatch {
     pub include_subagents: Option<bool>,
     pub bar_enabled: Option<bool>,
     pub dynamic_tab_title: Option<bool>,
+    pub toolbar_shortcut: Option<bool>,
     pub bar_segments: Option<BarSegments>,
     pub bar_look: Option<BarLook>,
+    pub season: Option<SeasonTheme>,
     pub ui_zh: Option<bool>,
+    pub panel_lang: Option<String>,
     pub relaunch_mode: Option<String>,
     pub online_updates: Option<bool>,
+    pub auto_update: Option<bool>,
     pub online_data_sync: Option<bool>,
     pub costly_call_usd: Option<f64>,
+    pub quota_source: Option<String>,
+    pub quota_number: Option<String>,
 }
 
 fn sanitize_relaunch_mode(s: &str) -> String {
     match s {
         "ask" | "auto" | "never" => s.to_string(),
         _ => "never".to_string(),
+    }
+}
+
+fn sanitize_quota_source(s: &str) -> String {
+    match s {
+        "auto" | "gemini" => s.to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+fn sanitize_quota_number(s: &str) -> String {
+    match s {
+        "used" | "left" => s.to_string(),
+        _ => "used".to_string(),
+    }
+}
+
+fn sanitize_panel_lang(s: &str) -> String {
+    match s {
+        "zh" | "en" | "auto" => s.to_string(),
+        _ => "zh".to_string(),
+    }
+}
+
+impl Config {
+    /// Effective language (`"zh"` or `"en"`) for statusline tooltips and the side panel.
+    pub fn effective_panel_lang(&self) -> &'static str {
+        match self.panel_lang.as_str() {
+            "en" => "en",
+            "auto" => {
+                if self.ui_zh {
+                    "zh"
+                } else {
+                    "en"
+                }
+            }
+            _ => "zh",
+        }
     }
 }
 
@@ -846,7 +983,11 @@ pub fn load_config(plugin_data: &Path) -> Config {
     match read_file_keep(&path, |s| toml::from_str::<Config>(s)) {
         ReadFile::Ok(mut cfg) => {
             cfg.bar_look.sanitize();
+            cfg.season.sanitize();
+            cfg.panel_lang = sanitize_panel_lang(&cfg.panel_lang);
             cfg.relaunch_mode = sanitize_relaunch_mode(&cfg.relaunch_mode);
+            cfg.quota_source = sanitize_quota_source(&cfg.quota_source);
+            cfg.quota_number = sanitize_quota_number(&cfg.quota_number);
             if !cfg.costly_call_usd.is_finite() || cfg.costly_call_usd < 0.0 {
                 cfg.costly_call_usd = 0.50;
             }
@@ -881,6 +1022,9 @@ pub fn apply_config_patch(plugin_data: &Path, patch: ConfigPatch) -> Config {
     if let Some(v) = patch.dynamic_tab_title {
         cfg.dynamic_tab_title = v;
     }
+    if let Some(v) = patch.toolbar_shortcut {
+        cfg.toolbar_shortcut = v;
+    }
     if let Some(v) = patch.bar_segments {
         cfg.bar_segments = v;
     }
@@ -888,8 +1032,15 @@ pub fn apply_config_patch(plugin_data: &Path, patch: ConfigPatch) -> Config {
         v.sanitize();
         cfg.bar_look = v;
     }
+    if let Some(mut v) = patch.season {
+        v.sanitize();
+        cfg.season = v;
+    }
     if let Some(v) = patch.ui_zh {
         cfg.ui_zh = v;
+    }
+    if let Some(v) = patch.panel_lang {
+        cfg.panel_lang = sanitize_panel_lang(&v);
     }
     if let Some(v) = patch.relaunch_mode {
         cfg.relaunch_mode = sanitize_relaunch_mode(&v);
@@ -897,8 +1048,17 @@ pub fn apply_config_patch(plugin_data: &Path, patch: ConfigPatch) -> Config {
     if let Some(v) = patch.online_updates {
         cfg.online_updates = v;
     }
+    if let Some(v) = patch.auto_update {
+        cfg.auto_update = v;
+    }
     if let Some(v) = patch.online_data_sync {
         cfg.online_data_sync = v;
+    }
+    if let Some(v) = patch.quota_source {
+        cfg.quota_source = sanitize_quota_source(&v);
+    }
+    if let Some(v) = patch.quota_number {
+        cfg.quota_number = sanitize_quota_number(&v);
     }
     if let Some(v) = patch.costly_call_usd
         && v.is_finite()
@@ -1058,5 +1218,126 @@ mod tests {
         assert!(!read_hide_account_info(&file));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panel_lang_sanitizes_and_resolves_auto() {
+        assert_eq!(sanitize_panel_lang("zh"), "zh");
+        assert_eq!(sanitize_panel_lang("en"), "en");
+        assert_eq!(sanitize_panel_lang("auto"), "auto");
+        assert_eq!(sanitize_panel_lang("fr"), "zh");
+
+        let mut cfg = Config::default();
+        assert_eq!(cfg.panel_lang, "zh");
+        assert_eq!(cfg.effective_panel_lang(), "zh");
+
+        cfg.panel_lang = "en".into();
+        assert_eq!(cfg.effective_panel_lang(), "en");
+
+        cfg.panel_lang = "auto".into();
+        cfg.ui_zh = false;
+        assert_eq!(cfg.effective_panel_lang(), "en");
+        cfg.ui_zh = true;
+        assert_eq!(cfg.effective_panel_lang(), "zh");
+        assert!(cfg.toolbar_shortcut);
+    }
+
+    #[test]
+    fn auto_update_and_quota_display_options_default_sanitize_and_patch() {
+        let def = Config::default();
+        assert!(!def.auto_update, "automatic plugin updates are off by default");
+        assert_eq!((def.quota_source.as_str(), def.quota_number.as_str()), ("auto", "used"));
+
+        // An older config.toml without the new keys loads with the defaults.
+        let old: Config = toml::from_str("online_updates = true\n").unwrap();
+        assert!(!old.auto_update);
+        assert_eq!((old.quota_source.as_str(), old.quota_number.as_str()), ("auto", "used"));
+
+        assert_eq!(sanitize_quota_source("gemini"), "gemini");
+        assert_eq!(sanitize_quota_source("3p"), "auto");
+        assert_eq!(sanitize_quota_number("left"), "left");
+        assert_eq!(sanitize_quota_number("remaining"), "used");
+
+        let dir = std::env::temp_dir().join(format!("agy-cfg-quota-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let patch = ConfigPatch {
+            auto_update: Some(true),
+            quota_source: Some("gemini".into()),
+            quota_number: Some("left".into()),
+            ..Default::default()
+        };
+        let cfg = apply_config_patch(&dir, patch);
+        assert!(cfg.auto_update);
+        let back = load_config(&dir);
+        assert!(back.auto_update);
+        assert_eq!((back.quota_source.as_str(), back.quota_number.as_str()), ("gemini", "left"));
+        let cfg = apply_config_patch(&dir, ConfigPatch { quota_source: Some("both".into()), ..Default::default() });
+        assert_eq!(cfg.quota_source, "auto");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn season_theme_sanitizes_and_roundtrips_toml() {
+        let mut s = SeasonTheme {
+            theme: "unknown".into(),
+            intensity: "extreme".into(),
+            native_effects: "bogus".into(),
+            particles: true,
+            rim: false,
+            idle_corners: false,
+            pause_unfocused: true,
+        };
+        s.sanitize();
+        assert_eq!(s.theme, "off");
+        assert_eq!(s.intensity, "normal");
+        assert_eq!(s.native_effects, "auto");
+        assert!(!s.is_active());
+
+        s.native_effects = "hide".into();
+        assert!(s.is_active());
+
+        for t in [
+            "auto",
+            "spring",
+            "spring-rain",
+            "summer",
+            "autumn",
+            "winter",
+            "aurora",
+            "spring-festival",
+            "dragon-boat",
+            "mid-autumn",
+            "halloween",
+            "christmas",
+            "new-year",
+        ] {
+            let mut st = SeasonTheme { theme: t.into(), intensity: "vivid".into(), ..Default::default() };
+            st.sanitize();
+            assert_eq!(st.theme, t);
+            assert_eq!(st.intensity, "vivid");
+            assert!(st.is_active());
+        }
+
+        // Legacy `native_snow` alias still deserializes cleanly.
+        let legacy: SeasonTheme = toml::from_str("theme = \"autumn\"\nnative_snow = \"keep\"\n").unwrap();
+        assert_eq!(legacy.native_effects, "keep");
+        assert!(legacy.idle_corners);
+
+        let cfg = Config {
+            season: SeasonTheme {
+                theme: "mid-autumn".into(),
+                intensity: "subtle".into(),
+                native_effects: "keep".into(),
+                particles: false,
+                rim: true,
+                idle_corners: false,
+                pause_unfocused: true,
+            },
+            ..Default::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize config with season");
+        let decoded: Config = toml::from_str(&encoded).expect("deserialize config with season");
+        assert_eq!(decoded.season, cfg.season);
     }
 }

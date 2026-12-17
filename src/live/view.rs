@@ -9,9 +9,9 @@ use crate::config::{BarLook, BarSegments, Config, OnlinePrices};
 use crate::git::GitInfo;
 use crate::miss::{MissInfo, miss_scan};
 use crate::pricing::{Cost, Pricer};
-use crate::quota::group_of;
+use crate::quota::{QuotaKind, group_of};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -119,17 +119,24 @@ impl<'a> ViewReq<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        let banked_resets = banked_reset_views(&self.eng.quota);
         BarPayload {
             today: today.usd,
             today_cli: today.cli_usd,
             costly_threshold: self.cfg.costly_call_usd,
             price_source: self.pricer.source().to_string(),
             quota_groups,
+            quota_at: self.eng.quota_at_ms,
+            banked_resets,
             views: panes.iter().map(|id| (id.clone(), self.view(id))).collect(),
             opts: BarOpts {
                 enabled: self.cfg.bar_enabled,
                 seg: self.cfg.bar_segments.clone(),
                 look: self.cfg.bar_look.clone(),
+                lang: self.cfg.effective_panel_lang().to_string(),
+                toolbar_shortcut: self.cfg.toolbar_shortcut,
+                quota_source: self.cfg.quota_source.clone(),
+                quota_number: self.cfg.quota_number.clone(),
             },
             error: self.eng.last_error.clone(),
         }
@@ -269,6 +276,7 @@ impl<'a> ViewReq<'a> {
         let last_call_key = last.map(|p| format!("{}:{}:{}", id, main.calls, p.call.at_ms));
         let last_miss = self.misses(id).last().cloned().flatten();
         let price = last.and_then(|p| self.pricer.rule(&p.call.model)).map(|r| r.display_name.clone());
+        let (quota, quota_label, quota_model) = self.quota_for(last.map(|p| p.call));
 
         let mut subs = Vec::new();
         if !is_sub {
@@ -306,17 +314,36 @@ impl<'a> ViewReq<'a> {
             last_call_key,
             last_call_miss: last_miss,
             price_name: price,
-            quota: self.quota_for(last.map(|p| p.call)),
+            quota,
+            quota_label,
+            quota_model,
             subs,
         }
     }
 
-    /// The quota windows of the group `call`'s model counts against.
-    fn quota_for(&self, call: Option<&LiveCall>) -> Vec<QuotaView> {
+    /// The quota windows to show for `call`: those of the group its model counts against, or the
+    /// Gemini group's when `quota_source` pins it (following `agy-zh-pack` v2.0.33, PR #10). When
+    /// the pinned group is not the model's, also returns the label to put in front ("Gemini") and
+    /// the model's own group, which the side panel shows in a line under the pinned one.
+    fn quota_for(&self, call: Option<&LiveCall>) -> (Vec<QuotaView>, Option<String>, Option<QuotaGroup>) {
         let groups = self.eng.quota["groups"].as_array().map(Vec::as_slice).unwrap_or_default();
-        match group_of(call.map(|c| &c.model), groups) {
-            Some(group) => quota_views(group, self.clock.now),
-            None => Vec::new(),
+        let own = group_of(call.map(|c| &c.model), groups);
+        let pinned = if self.cfg.quota_source == "gemini" { gemini_quota(groups) } else { None };
+        match (pinned, own) {
+            // The model counts against a group the Gemini windows do not come from: label them,
+            // and keep the model's own group for the panel.
+            (Some((buckets, from)), Some(own)) if !from.iter().any(|g| std::ptr::eq(*g, own)) => (
+                quota_views(&buckets, self.clock.now),
+                Some("Gemini".to_string()),
+                Some(QuotaGroup {
+                    name: own["displayName"].clone(),
+                    models: own["description"].clone(),
+                    buckets: quota_views(own, self.clock.now),
+                }),
+            ),
+            (Some((buckets, _)), _) => (quota_views(&buckets, self.clock.now), None, None),
+            (None, Some(group)) => (quota_views(group, self.clock.now), None, None),
+            (None, None) => (Vec::new(), None, None),
         }
     }
 }
@@ -344,6 +371,12 @@ pub struct BarPayload {
     pub costly_threshold: f64,
     pub price_source: String,
     pub quota_groups: Vec<QuotaGroup>,
+    /// When the quota was read (epoch ms); it is read on demand, so it can be minutes old.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub quota_at: i64,
+    /// Available banked quota resets from `RetrieveUserQuotaSummary.bankedResets` (Antigravity 2.38+).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banked_resets: Vec<BankedResetView>,
     /// One per pane, by conversation id.
     pub views: BTreeMap<String, View>,
     pub opts: BarOpts,
@@ -358,11 +391,37 @@ pub struct QuotaGroup {
     pub buckets: Vec<QuotaView>,
 }
 
+fn is_default_lang(s: &str) -> bool {
+    s.is_empty() || s == "zh"
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct BarOpts {
     pub enabled: bool,
     pub seg: BarSegments,
     pub look: BarLook,
+    #[serde(default, skip_serializing_if = "is_default_lang")]
+    pub lang: String,
+    #[serde(skip_serializing_if = "is_true")]
+    pub toolbar_shortcut: bool,
+    /// `auto` (default, omitted) | `gemini`.
+    #[serde(skip_serializing_if = "is_auto")]
+    pub quota_source: String,
+    /// `used` (default, omitted) | `left`.
+    #[serde(skip_serializing_if = "is_used")]
+    pub quota_number: String,
+}
+
+fn is_auto(s: &str) -> bool {
+    s.is_empty() || s == "auto"
+}
+
+fn is_used(s: &str) -> bool {
+    s.is_empty() || s == "used"
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -413,6 +472,12 @@ pub struct View {
     pub last_call_miss: Option<MissInfo>,
     pub price_name: Option<String>,
     pub quota: Vec<QuotaView>,
+    /// Put in front of the quota when it is not the model's own group (the pinned Gemini group).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_label: Option<String>,
+    /// The model's own quota group, when another group is pinned in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_model: Option<QuotaGroup>,
     pub subs: Vec<AgentLine>,
     pub git: Option<GitInfo>,
     pub workspace: Option<String>,
@@ -420,7 +485,23 @@ pub struct View {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BankedResetView {
+    pub label: String,
+    pub remaining_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expire_ms: Option<i64>,
+    pub claimable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ineligible_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bucket_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QuotaView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bucket_id: Option<String>,
     pub window: String,
     pub used: f64,
     pub reset_ms: Option<i64>,
@@ -430,16 +511,108 @@ pub struct QuotaView {
     pub elapsed: Option<f64>,
 }
 
+fn parse_ts_value(v: &Value) -> Option<i64> {
+    if let Some(s) = v.as_str() {
+        return parse_ts(s);
+    }
+    let secs = v.get("seconds").and_then(|s| s.as_i64().or_else(|| s.as_str().and_then(|t| t.parse().ok())))?;
+    let nanos = v.get("nanos").and_then(Value::as_i64).unwrap_or(0);
+    Some(secs.saturating_mul(1000).saturating_add(nanos / 1_000_000))
+}
+
+fn parse_ineligible_reason(v: &Value) -> Option<String> {
+    if let Some(code) = v.as_i64() {
+        return match code {
+            1 => Some("usage_below_threshold".into()),
+            2 => Some("plan_manager_only".into()),
+            _ => None,
+        };
+    }
+    let s = v.as_str()?.trim();
+    if s.is_empty() || s.ends_with("UNSPECIFIED") {
+        return None;
+    }
+    Some(s.trim_start_matches("BANKED_QUOTA_RESET_INELIGIBLE_REASON_").to_ascii_lowercase())
+}
+
+fn banked_reset_views(quota: &Value) -> Vec<BankedResetView> {
+    let mut rows: Vec<(i64, String, BankedResetView)> = quota["bankedResets"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| {
+                    let count = r["remainingCount"]
+                        .as_u64()
+                        .or_else(|| r["remainingCount"].as_str().and_then(|s| s.parse().ok()))
+                        .unwrap_or(0);
+                    let remaining_count = u32::try_from(count).ok().filter(|&n| n > 0)?;
+                    let reset_id = r["resetId"].as_str().unwrap_or("").to_string();
+                    let label = r["displayLabel"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Gemini quota reset")
+                        .to_string();
+                    let expire_ms = parse_ts_value(&r["expireTime"]);
+                    let claimable = r["claimable"].as_bool().unwrap_or(false);
+                    let ineligible_reason =
+                        if claimable { None } else { parse_ineligible_reason(&r["ineligibleReason"]) };
+                    let bucket_ids: Vec<String> = r["bucketIds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect();
+                    Some((
+                        expire_ms.unwrap_or(i64::MAX),
+                        reset_id,
+                        BankedResetView { label, remaining_count, expire_ms, claimable, ineligible_reason, bucket_ids },
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    rows.into_iter().map(|(_, _, view)| view).collect()
+}
+
+/// The Gemini quota windows, for Settings › Quota source › Gemini, and the groups they come from.
+/// Like agy-zh-pack (PR #10), every bucket whose id starts with `gemini-` counts, in whichever
+/// group it sits, so a Gemini quota split over several groups is shown whole. Without such ids,
+/// the buckets of every group named as Gemini by [`QuotaKind::of_group`].
+fn gemini_quota(groups: &[Value]) -> Option<(Value, Vec<&Value>)> {
+    let collect = |keep: &dyn Fn(&Value, &Value) -> bool| {
+        let mut from = Vec::new();
+        let mut buckets = Vec::new();
+        for g in groups {
+            let bs: Vec<Value> = g["buckets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| keep(g, b) && super::quota_window(b).is_some())
+                .cloned()
+                .collect();
+            if !bs.is_empty() {
+                from.push(g);
+                buckets.extend(bs);
+            }
+        }
+        (!buckets.is_empty()).then(|| (json!({ "buckets": buckets }), from))
+    };
+    collect(&|_, b| b["bucketId"].as_str().is_some_and(|id| QuotaKind::of_bucket_id(id.trim()) == QuotaKind::Gemini))
+        .or_else(|| collect(&|g, _| QuotaKind::of_group(g["displayName"].as_str().unwrap_or("")) == QuotaKind::Gemini))
+}
+
 fn quota_views(group: &Value, now: i64) -> Vec<QuotaView> {
     let mut out: Vec<QuotaView> = group["buckets"]
         .as_array()
         .map(|bs| {
             bs.iter()
-                .map(|b| {
-                    let window = b["window"].as_str().unwrap_or("").to_string();
-                    let remaining = b["remainingFraction"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0);
+                .filter_map(|b| {
+                    let (window, remaining) = super::quota_window(b)?;
+                    let bucket_id = b["bucketId"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
                     let reset_ms = b["resetTime"].as_str().and_then(parse_ts);
-                    let span_ms = match window.as_str() {
+                    let span_ms = match window {
                         "5h" => Some(5 * 3_600_000),
                         "weekly" => Some(7 * 86_400_000),
                         _ => None,
@@ -451,7 +624,7 @@ fn quota_views(group: &Value, now: i64) -> Vec<QuotaView> {
                     // Rounded so the pushed payload only changes when the shown numbers can.
                     let elapsed = elapsed.map(|e| (e * 1000.0).round() / 1000.0);
                     let pace = elapsed.map(|e| (((1.0 - remaining) - e) * 1000.0).round() / 1000.0);
-                    QuotaView { window, used: 1.0 - remaining, reset_ms, pace, elapsed }
+                    Some(QuotaView { bucket_id, window: window.into(), used: 1.0 - remaining, reset_ms, pace, elapsed })
                 })
                 .collect()
         })
@@ -459,4 +632,8 @@ fn quota_views(group: &Value, now: i64) -> Vec<QuotaView> {
     // 5h first, then weekly.
     out.sort_by_key(|q| if q.window == "5h" { 0 } else { 1 });
     out
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
