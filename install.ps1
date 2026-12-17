@@ -218,22 +218,34 @@
       }
       if ($rel -ieq 'bin\agy-statusline.exe' -or $rel -ieq 'bin/agy-statusline.exe') {
         $oldBin = $dst + '.old'
-        $movedOld = $false
-        if (Test-Path -LiteralPath $oldBin) {
-          Remove-Item -LiteralPath $oldBin -Force -ErrorAction SilentlyContinue
-        }
-        if (Test-Path -LiteralPath $dst) {
-          Move-Item -LiteralPath $dst -Destination $oldBin -Force
-          $movedOld = $true
-        }
-        try {
-          Copy-Item -LiteralPath $f.FullName -Destination $dst -Force
-        } catch {
-          if ($movedOld -and (Test-Path -LiteralPath $oldBin)) {
-            Move-Item -LiteralPath $oldBin -Destination $dst -Force -ErrorAction SilentlyContinue
+        $replaced = $false
+        # Windows refuses to rename a running exe: stop sidecars using this binary, then swap.
+        for ($attempt = 0; $attempt -lt 60 -and -not $replaced; $attempt++) {
+          $procs = @(Get-CimInstance Win32_Process -Filter "Name='agy-statusline.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -ieq $dst })
+          foreach ($p in $procs) { Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue }
+          for ($w = 0; $w -lt 20; $w++) {
+            $left = @(Get-CimInstance Win32_Process -Filter "Name='agy-statusline.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -ieq $dst })
+            if (-not $left.Count) { break }
+            Start-Sleep -Milliseconds 100
           }
-          throw
+          try {
+            Remove-Item -LiteralPath $oldBin -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $dst) {
+              Move-Item -LiteralPath $dst -Destination $oldBin -Force -ErrorAction Stop
+            }
+            Copy-Item -LiteralPath $f.FullName -Destination $dst -Force -ErrorAction Stop
+            $replaced = $true
+          } catch {
+            if ((Test-Path -LiteralPath $oldBin) -and -not (Test-Path -LiteralPath $dst)) {
+              Move-Item -LiteralPath $oldBin -Destination $dst -Force -ErrorAction SilentlyContinue
+            }
+            Start-Sleep -Milliseconds 250
+          }
         }
+        if (-not $replaced) {
+          throw 'Could not replace running agy-statusline.exe; close Antigravity and run the installer again'
+        }
+        Remove-Item -LiteralPath $oldBin -Force -ErrorAction SilentlyContinue
       } else {
         Copy-Item -LiteralPath $f.FullName -Destination $dst -Force
       }

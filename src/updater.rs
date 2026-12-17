@@ -6,8 +6,10 @@
 //! - Archive entries are validated against path traversal (`..` / absolute paths).
 //! - Dev checkouts (plugin root containing `.git`) can check for releases but refuse overwrite.
 //! - Current files are backed up to `plugin_data/backup/v<old>/` and restored on any error.
-//! - On Windows, the running `.exe` is renamed to `.exe.old` before moving the new binary into
-//!   place, then cleaned up on the next startup.
+//! - On Windows, a running `.exe` cannot be renamed. The new binary is staged in plugin_data,
+//!   then a detached PowerShell helper waits for this sidecar to exit, stops any remaining
+//!   sidecars holding the old binary, swaps it in place, and lets Antigravity restart the
+//!   sidecar. Leftover `.old` / `.agy-new` files are cleaned up on the next startup.
 
 use crate::config::{Config, OnlinePrices, load_config, write_atomic};
 use crate::live::{SharedRef, now_ms, wake};
@@ -684,6 +686,100 @@ pub fn mark_auto_update_told() {
     }
 }
 
+/// Stages the new binary in plugin_data because Windows refuses to rename or delete a running
+/// executable image, and a fresh sidecar startup must not clean the staged file away.
+#[cfg(target_os = "windows")]
+fn stage_windows_exe(plugin_data: &Path, src: &Path) -> Result<PathBuf, String> {
+    let staged = plugin_data.join(format!("update-pending-{}.exe", std::process::id()));
+    let _ = fs::remove_file(&staged);
+    fs::copy(src, &staged).map_err(|e| format!("stage new exe: {e}"))?;
+    Ok(staged)
+}
+
+#[cfg(target_os = "windows")]
+const WIN_SWAP_SCRIPT: &str = r#"# agy-statusline: swap in the staged binary once this sidecar exits
+$ErrorActionPreference = 'SilentlyContinue'
+$dst = $env:AGY_SWAP_DST
+$new = $env:AGY_SWAP_NEW
+$old = $env:AGY_SWAP_OLD
+$parentPid = [int]$env:AGY_SWAP_PARENT
+$log = $env:AGY_SWAP_LOG
+function Write-Note([string]$Text) {
+  try { [IO.File]::AppendAllText($log, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $Text + [Environment]::NewLine) } catch { }
+}
+Write-Note "waiting for parent $parentPid"
+# Automatic updates may intentionally wait up to two hours for conversations to finish.
+$deadline = (Get-Date).AddHours(2.5)
+while ((Get-Date) -lt $deadline) {
+  if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Seconds 1
+}
+Write-Note "parent gone; swapping $new -> $dst"
+$done = $false
+for ($attempt = 0; $attempt -lt 60; $attempt++) {
+  # A running .exe cannot be renamed on Windows: stop every sidecar using this binary.
+  $procs = @(Get-CimInstance Win32_Process -Filter "Name='agy-statusline.exe'" | Where-Object { $_.ExecutablePath -ieq $dst })
+  foreach ($p in $procs) { Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue }
+  for ($w = 0; $w -lt 20; $w++) {
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='agy-statusline.exe'" | Where-Object { $_.ExecutablePath -ieq $dst })
+    if (-not $left.Count) { break }
+    Start-Sleep -Milliseconds 100
+  }
+  try {
+    Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $dst) {
+      Move-Item -LiteralPath $dst -Destination $old -Force -ErrorAction Stop
+    }
+    Move-Item -LiteralPath $new -Destination $dst -Force -ErrorAction Stop
+    $done = $true
+    break
+  } catch {
+    if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $dst)) {
+      try { Move-Item -LiteralPath $old -Destination $dst -Force -ErrorAction Stop } catch { }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+}
+if ($done) {
+  Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+  Write-Note 'swap ok'
+} else {
+  Write-Note 'swap failed'
+}
+"#;
+
+/// Starts a detached PowerShell helper that replaces the running exe after this process exits.
+#[cfg(target_os = "windows")]
+fn spawn_windows_swap(plugin_data: &Path, dst: &Path, staged: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script_path = plugin_data.join("update-swap.ps1");
+    let content = format!("\u{feff}{}", WIN_SWAP_SCRIPT.replace('\n', "\r\n"));
+    fs::write(&script_path, content).map_err(|e| format!("write update helper: {e}"))?;
+    let old = dst.with_extension("exe.old");
+    let ps = PathBuf::from(env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string()))
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    Command::new(ps)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+        .arg(&script_path)
+        .env("AGY_SWAP_DST", dst)
+        .env("AGY_SWAP_NEW", staged)
+        .env("AGY_SWAP_OLD", &old)
+        .env("AGY_SWAP_PARENT", std::process::id().to_string())
+        .env("AGY_SWAP_LOG", plugin_data.join("update-swap.log"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("spawn update helper: {e}"))?;
+    Ok(())
+}
+
 fn do_install_release(plugin_data: &Path, root: &Path, rel: &ReleaseInfo) -> Result<(), String> {
     let agent = make_agent(120);
     let stage = plugin_data.join("update").join(format!("v{}", rel.latest));
@@ -750,6 +846,8 @@ fn do_install_release(plugin_data: &Path, root: &Path, rel: &ReleaseInfo) -> Res
         }
 
         let mut replaced: Vec<PathBuf> = Vec::new();
+        #[cfg(target_os = "windows")]
+        let mut staged_exe: Option<(PathBuf, PathBuf)> = None;
         let replace_res = (|| -> Result<(), String> {
             for rel_p in &files {
                 let src = extracted_root.join(rel_p);
@@ -760,12 +858,9 @@ fn do_install_release(plugin_data: &Path, root: &Path, rel: &ReleaseInfo) -> Res
                 if rel_p == &bin_rel {
                     #[cfg(target_os = "windows")]
                     {
-                        let old_bin = dst.with_extension("exe.old");
-                        let _ = fs::remove_file(&old_bin);
-                        if dst.exists() {
-                            fs::rename(&dst, &old_bin).map_err(|e| format!("rename running exe: {e}"))?;
-                        }
-                        fs::copy(&src, &dst).map_err(|e| format!("copy new exe: {e}"))?;
+                        // The running exe is locked and cannot be renamed. Stage the new binary
+                        // in plugin_data; a detached helper swaps it in after this sidecar exits.
+                        staged_exe = Some((dst.clone(), stage_windows_exe(plugin_data, &src)?));
                     }
                     #[cfg(not(target_os = "windows"))]
                     {
@@ -783,7 +878,16 @@ fn do_install_release(plugin_data: &Path, root: &Path, rel: &ReleaseInfo) -> Res
                     fs::copy(&src, &tmp).map_err(|e| format!("copy {}: {e}", rel_p.display()))?;
                     fs::rename(&tmp, &dst).map_err(|e| format!("replace {}: {e}", rel_p.display()))?;
                 }
+                #[cfg(target_os = "windows")]
+                if rel_p != &bin_rel {
+                    replaced.push(rel_p.clone());
+                }
+                #[cfg(not(target_os = "windows"))]
                 replaced.push(rel_p.clone());
+            }
+            #[cfg(target_os = "windows")]
+            if let Some((dst, staged)) = &staged_exe {
+                spawn_windows_swap(plugin_data, dst, staged)?;
             }
             Ok(())
         })();
@@ -795,6 +899,10 @@ fn do_install_release(plugin_data: &Path, root: &Path, rel: &ReleaseInfo) -> Res
                 if b.exists() {
                     let _ = fs::copy(&b, &dst);
                 }
+            }
+            #[cfg(target_os = "windows")]
+            if let Some((_, staged)) = &staged_exe {
+                let _ = fs::remove_file(staged);
             }
             return Err(format!("替换文件失败（已回滚）：{e}"));
         }

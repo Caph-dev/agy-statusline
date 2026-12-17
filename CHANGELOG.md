@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [v0.5.11] - 2026-12-18
+
+### 修复 (Fixed)
+- **修复 Windows 自更新无法替换正在运行的 `agy-statusline.exe`（`os error 5`）**：Windows 不允许重命名或删除正在运行的 exe，此前更新直接 `rename` 必然失败并回滚。现将新可执行文件暂存到 `plugin_data`，由分离的 PowerShell 助手在旧 sidecar 退出后停止仍占用旧二进制的 sidecar 进程并完成替换，随后由 Antigravity 自动用新版本重启 sidecar；一行命令安装脚本 `install.ps1` 同步改为先停止占用进程再重试替换。
+
 ## [v0.5.10] - 2026-12-18
 
 ### 改进 (Improved)
@@ -194,7 +199,8 @@
 - 统一由实时引擎驱动右侧辅助面板，移除旧版 transcript 桥接代码。
 - 修复 Antigravity 重启后查找未加载对话、按模型列表匹配首页额度组、跟随系统明暗主题、`language_server` 断开后自动退出以及面板轮询同步等问题。
 
-[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.10...HEAD
+[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.11...HEAD
+[v0.5.11]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.10...v0.5.11
 [v0.5.10]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.5...v0.5.10
 [v0.5.9]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.8...v0.5.9
 [v0.5.8]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.7...v0.5.8
