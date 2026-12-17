@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [v0.5.10] - 2026-12-18
+
 ### 改进 (Improved)
 - **套餐变更后立即刷新额度**：每 5 分钟检查账号时，若发现同一账号升级或降级，当次就重新拉取额度，不必等到下一次额度轮询。积分余额变化不会额外触发刷新，也不会拆分账号的用量历史。
 
@@ -192,7 +194,8 @@
 - 统一由实时引擎驱动右侧辅助面板，移除旧版 transcript 桥接代码。
 - 修复 Antigravity 重启后查找未加载对话、按模型列表匹配首页额度组、跟随系统明暗主题、`language_server` 断开后自动退出以及面板轮询同步等问题。
 
-[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.9...HEAD
+[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.10...HEAD
+[v0.5.10]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.5...v0.5.10
 [v0.5.9]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.8...v0.5.9
 [v0.5.8]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.7...v0.5.8
 [v0.5.7]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.6...v0.5.7
