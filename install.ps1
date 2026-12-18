@@ -192,14 +192,27 @@
       throw ("SHA256SUMS does not contain an entry for " + $asset)
     }
 
-    $gotHash = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Use .NET SHA256 directly so it works even when Get-FileHash is unavailable.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($zipFile)
+    try {
+      $gotHash = ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+    } finally {
+      $stream.Dispose()
+      $sha.Dispose()
+    }
     if ($gotHash -ne $expectedHash) {
       throw ("SHA256 mismatch (expected " + $expectedHash + ", got " + $gotHash + ")")
     }
     Write-Host '  [ok] SHA256 verified' -ForegroundColor Green
 
     $extractDir = Join-Path $tmp 'extract'
-    Expand-Archive -LiteralPath $zipFile -DestinationPath $extractDir -Force
+    if (Test-Path -LiteralPath $extractDir) {
+      Remove-Item -LiteralPath $extractDir -Recurse -Force
+    }
+    # Use 2-arg ExtractToDirectory instead of Expand-Archive (fails with 3-arg overload error in some PS 5.1 hosts).
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $extractDir)
     $srcRoot = Join-Path $extractDir 'agy-statusline'
     if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'bin\agy-statusline.exe')) -or -not (Test-Path -LiteralPath (Join-Path $srcRoot 'plugin.json'))) {
       throw 'Invalid archive structure: missing bin\agy-statusline.exe or plugin.json'
