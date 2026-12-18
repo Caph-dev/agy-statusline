@@ -1,5 +1,6 @@
 //! Plugin self-update (GitHub Releases + SHA256SUMS verification) and optional online sync
-//! of `ncdeng/agy-zh-pack`'s dictionary, rules, and official model price table.
+//! of this repository's dictionary, rules, and model price table (with `models.dev` fallback
+//! for newly released models not yet in `data/prices.json`).
 //!
 //! Safety guarantees:
 //! - Release archives are verified against the release's `SHA256SUMS` before extraction.
@@ -11,7 +12,7 @@
 //!   sidecars holding the old binary, swaps it in place, and lets Antigravity restart the
 //!   sidecar. Leftover `.old` / `.agy-new` files are cleaned up on the next startup.
 
-use crate::config::{Config, OnlinePrices, load_config, write_atomic};
+use crate::config::{Config, OnlineModelPrice, OnlinePrices, OnlineRate, load_config, write_atomic};
 use crate::live::{SharedRef, now_ms, wake};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const REPO: &str = "Caph-dev/agy-statusline";
-const UPSTREAM_DATA_REPO: &str = "ncdeng/agy-zh-pack";
+const UPSTREAM_DATA_REPO: &str = "Caph-dev/agy-statusline";
+const MODELS_DEV_URL: &str = "https://models.dev/api.json";
+const MAX_MODELS_DEV_BYTES: u64 = 24 * 1024 * 1024;
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
@@ -53,10 +56,10 @@ const RESTART_POLL: Duration = Duration::from_secs(10);
 const RESTART_MAX_WAIT: Duration = Duration::from_secs(2 * 3600);
 
 const DATA_MIRRORS: &[&str] = &[
-    "https://cdn.jsdelivr.net/gh/ncdeng/agy-zh-pack@main/",
-    "https://fastly.jsdelivr.net/gh/ncdeng/agy-zh-pack@main/",
-    "https://gcore.jsdelivr.net/gh/ncdeng/agy-zh-pack@main/",
-    "https://raw.githubusercontent.com/ncdeng/agy-zh-pack/main/",
+    "https://cdn.jsdelivr.net/gh/Caph-dev/agy-statusline@main/",
+    "https://fastly.jsdelivr.net/gh/Caph-dev/agy-statusline@main/",
+    "https://gcore.jsdelivr.net/gh/Caph-dev/agy-statusline@main/",
+    "https://raw.githubusercontent.com/Caph-dev/agy-statusline/main/",
 ];
 
 const BUNDLED_DICT: &str = include_str!("../i18n/zh-CN.json");
@@ -111,6 +114,8 @@ pub struct DataSyncState {
     pub rule_entries: usize,
     pub prices_updated: String,
     pub prices_models: usize,
+    #[serde(default)]
+    pub models_dev_added: usize,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -245,15 +250,19 @@ fn make_agent(timeout_secs: u64) -> ureq::Agent {
     builder.build()
 }
 
-fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+fn fetch_text_limit(agent: &ureq::Agent, url: &str, max_bytes: u64) -> Result<String, String> {
     let resp = agent
         .get(url)
         .set("Accept", "application/vnd.github+json, application/json, text/plain, */*")
         .call()
         .map_err(|e| format!("{e}"))?;
     let mut text = String::new();
-    resp.into_reader().take(16 * 1024 * 1024).read_to_string(&mut text).map_err(|e| format!("read {url}: {e}"))?;
+    resp.into_reader().take(max_bytes).read_to_string(&mut text).map_err(|e| format!("read {url}: {e}"))?;
     Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    fetch_text_limit(agent, url, 16 * 1024 * 1024)
 }
 
 // ---------------------------------------------------------------- plugin root & startup cleanup
@@ -1036,8 +1045,114 @@ pub fn apply_remote_cache_to_shared(plugin_data: &Path, shared: &SharedRef, enab
     shared.1.notify_all();
 }
 
-/// Fetches latest `zh-CN.json`, `zh-CN.rules.json`, and `prices.json` from `ncdeng/agy-zh-pack`
-/// pinned to the latest `main` commit SHA to avoid stale CDN mirrors.
+fn norm_model_title(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+fn has_date_suffix(id: &str) -> bool {
+    let b = id.as_bytes();
+    // `-YYYYMMDD` (Anthropic)
+    if b.len() >= 9 && b[b.len() - 9] == b'-' && b[b.len() - 8..].iter().all(u8::is_ascii_digit) {
+        return true;
+    }
+    // `-YYYY-MM-DD` (OpenAI)
+    b.len() >= 11
+        && b[b.len() - 11] == b'-'
+        && b[b.len() - 10..b.len() - 6].iter().all(u8::is_ascii_digit)
+        && b[b.len() - 6] == b'-'
+        && b[b.len() - 5..b.len() - 3].iter().all(u8::is_ascii_digit)
+        && b[b.len() - 3] == b'-'
+        && b[b.len() - 2..].iter().all(u8::is_ascii_digit)
+}
+
+fn is_models_dev_chat_model(provider: &str, id: &str) -> bool {
+    let low = id.to_ascii_lowercase();
+    if low.ends_with("-latest") || has_date_suffix(&low) {
+        return false;
+    }
+    match provider {
+        "google" => {
+            low.starts_with("gemini-")
+                && !["embedding", "image", "tts", "live", "audio", "veo", "robotics"].iter().any(|k| low.contains(k))
+        }
+        "anthropic" => low.starts_with("claude-"),
+        "openai" => {
+            (low.starts_with("gpt-") || low.starts_with("o1") || low.starts_with("o3") || low.starts_with("o4"))
+                && !["embedding", "image", "tts", "audio", "realtime", "transcribe", "search", "healthcare"]
+                    .iter()
+                    .any(|k| low.contains(k))
+        }
+        _ => false,
+    }
+}
+
+/// Adds newly released Google/Anthropic/OpenAI chat models from `models.dev/api.json` into
+/// `prices` without ever overwriting models already curated in `data/prices.json`.
+fn merge_models_dev(prices: &mut OnlinePrices, raw_json: &str) -> Result<usize, String> {
+    let root: Value = serde_json::from_str(raw_json).map_err(|e| format!("bad models.dev JSON: {e}"))?;
+    let mut existing_ids: std::collections::HashSet<String> =
+        prices.models.keys().map(|k| k.to_ascii_lowercase()).collect();
+    let mut existing_titles: std::collections::HashSet<String> =
+        prices.models.values().map(|m| norm_model_title(&m.title)).filter(|t| !t.is_empty()).collect();
+
+    let mut added = 0usize;
+    for provider in ["google", "anthropic", "openai"] {
+        let Some(models) = root.get(provider).and_then(|p| p.get("models")).and_then(Value::as_object) else {
+            continue;
+        };
+        for (id, entry) in models {
+            if !is_models_dev_chat_model(provider, id) {
+                continue;
+            }
+            let id_low = id.to_ascii_lowercase();
+            if existing_ids.contains(&id_low) {
+                continue;
+            }
+            let raw_title = entry.get("name").and_then(Value::as_str).unwrap_or(id).trim();
+            let title = raw_title.strip_suffix(" (latest)").unwrap_or(raw_title).trim().to_string();
+            let norm_title = norm_model_title(&title);
+            if !norm_title.is_empty() && existing_titles.contains(&norm_title) {
+                continue;
+            }
+            let Some(cost) = entry.get("cost").and_then(Value::as_object) else {
+                continue;
+            };
+            let input = cost.get("input").and_then(Value::as_f64).unwrap_or(0.0);
+            let output = cost.get("output").and_then(Value::as_f64).unwrap_or(0.0);
+            if !input.is_finite()
+                || !output.is_finite()
+                || !(0.0..=500.0).contains(&input)
+                || !(0.0..=500.0).contains(&output)
+                || (input == 0.0 && output == 0.0)
+            {
+                continue;
+            }
+            let cache = cost
+                .get("cache_read")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.0..=500.0).contains(v))
+                .unwrap_or(0.0);
+            let cw =
+                cost.get("cache_write").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0 && *v <= 500.0);
+            let context = entry.get("limit").and_then(|l| l.get("context")).and_then(Value::as_u64).filter(|&c| c > 0);
+
+            prices.models.insert(
+                id.clone(),
+                OnlineModelPrice { title, context, t: vec![(None, OnlineRate { input, cache, cw, out: output })] },
+            );
+            existing_ids.insert(id_low);
+            if !norm_title.is_empty() {
+                existing_titles.insert(norm_title);
+            }
+            added += 1;
+        }
+    }
+    Ok(added)
+}
+
+/// Fetches latest `zh-CN.json`, `zh-CN.rules.json`, and `data/prices.json` from this repository
+/// pinned to the latest `main` commit SHA (avoiding stale CDN mirrors), then supplements unknown
+/// newly released models from `models.dev/api.json` on a best-effort basis.
 pub fn sync_remote_data(plugin_data: &Path, shared: &SharedRef) -> Result<DataSyncState, String> {
     {
         let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
@@ -1105,12 +1220,29 @@ pub fn sync_remote_data(plugin_data: &Path, shared: &SharedRef) -> Result<DataSy
 
         let dict_map = validate_dict(&dict_text)?;
         let rules_vec = validate_rules(&rules_text)?;
-        let prices = validate_prices(&prices_text)?;
+        let mut prices = validate_prices(&prices_text)?;
+
+        // Best-effort fallback: supplement newly released models from models.dev without ever
+        // overwriting curated models (and their historical date tiers) in data/prices.json.
+        let models_dev_added = match fetch_text_limit(&agent, MODELS_DEV_URL, MAX_MODELS_DEV_BYTES)
+            .and_then(|raw| merge_models_dev(&mut prices, &raw))
+        {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("[agy-statusline] models.dev fallback skipped: {e}");
+                0
+            }
+        };
+        let saved_prices_text = if models_dev_added > 0 {
+            serde_json::to_string_pretty(&prices).unwrap_or(prices_text)
+        } else {
+            prices_text
+        };
 
         let remote_dir = plugin_data.join("remote");
         write_atomic(&remote_dir.join("zh-CN.json"), &dict_text).map_err(|e| e.to_string())?;
         write_atomic(&remote_dir.join("zh-CN.rules.json"), &rules_text).map_err(|e| e.to_string())?;
-        write_atomic(&remote_dir.join("prices.json"), &prices_text).map_err(|e| e.to_string())?;
+        write_atomic(&remote_dir.join("prices.json"), &saved_prices_text).map_err(|e| e.to_string())?;
 
         let state = DataSyncState {
             synced_at: now_ms(),
@@ -1120,6 +1252,7 @@ pub fn sync_remote_data(plugin_data: &Path, shared: &SharedRef) -> Result<DataSy
             rule_entries: rules_vec.len(),
             prices_updated: prices.updated,
             prices_models: prices.models.len(),
+            models_dev_added,
             error: None,
         };
         if let Ok(s) = serde_json::to_string_pretty(&state) {
@@ -1298,13 +1431,68 @@ mod tests {
     fn rewrites_mirror_urls_to_commit_sha() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(
-            at_ref("https://cdn.jsdelivr.net/gh/ncdeng/agy-zh-pack@main/", sha),
-            format!("https://cdn.jsdelivr.net/gh/ncdeng/agy-zh-pack@{sha}/")
+            at_ref("https://cdn.jsdelivr.net/gh/Caph-dev/agy-statusline@main/", sha),
+            format!("https://cdn.jsdelivr.net/gh/Caph-dev/agy-statusline@{sha}/")
         );
         assert_eq!(
-            at_ref("https://raw.githubusercontent.com/ncdeng/agy-zh-pack/main/", sha),
-            format!("https://raw.githubusercontent.com/ncdeng/agy-zh-pack/{sha}/")
+            at_ref("https://raw.githubusercontent.com/Caph-dev/agy-statusline/main/", sha),
+            format!("https://raw.githubusercontent.com/Caph-dev/agy-statusline/{sha}/")
         );
+    }
+
+    #[test]
+    fn bundled_prices_and_models_dev_fallback_merge_cleanly() {
+        const REPO_PRICES: &str = include_str!("../data/prices.json");
+        let mut prices = validate_prices(REPO_PRICES).expect("data/prices.json should be valid");
+        assert!(prices.models.contains_key("gemini-helium"));
+
+        let models_dev_sample = r#"{
+            "google": {
+                "models": {
+                    "gemini-4-carbon": { "name": "Gemini 4 Carbon", "cost": { "input": 99, "output": 99 } },
+                    "gemini-3.5-flash-lite": { "name": "Gemini 3.5 Flash Lite", "cost": { "input": 9, "output": 9 } },
+                    "gemini-5-lithium": { "name": "Gemini 5 Lithium", "limit": { "context": 2000000 }, "cost": { "input": 1.2, "cache_read": 0.06, "output": 6.0 } },
+                    "gemini-embedding-2": { "name": "Gemini Embedding 2", "cost": { "input": 0.2, "output": 0 } },
+                    "gemini-flash-latest": { "name": "Gemini Flash Latest", "cost": { "input": 0.75, "output": 3.75 } }
+                }
+            },
+            "anthropic": {
+                "models": {
+                    "claude-opus-4-5-20251101": { "name": "Claude Opus 4.5", "cost": { "input": 5, "output": 25 } },
+                    "claude-haiku-5-5": { "name": "Claude Haiku 5.5", "limit": { "context": 1000000 }, "cost": { "input": 0.1, "cache_read": 0.01, "cache_write": 0.125, "output": 0.5 } }
+                }
+            },
+            "openai": {
+                "models": {
+                    "gpt-6.2-sol": { "name": "GPT-6.2 Sol", "limit": { "context": 1050000 }, "cost": { "input": 2, "cache_read": 0.1, "cache_write": 2.5, "output": 10 } },
+                    "gpt-6.2-sol-healthcare": { "name": "GPT-6.2 Sol Healthcare", "cost": { "input": 2, "output": 10 } },
+                    "gpt-4o-2024-11-20": { "name": "GPT-4o (2024-11-20)", "cost": { "input": 2.5, "output": 10 } }
+                }
+            }
+        }"#;
+
+        let added = merge_models_dev(&mut prices, models_dev_sample).expect("merge models.dev");
+        assert_eq!(added, 3, "only unknown chat models should be added");
+
+        // Curated tiered models must never be overwritten by models.dev.
+        assert_eq!(prices.models["gemini-4-carbon"].t.len(), 2);
+        assert_eq!(prices.models["gemini-4-carbon"].t[0].1.input, 2.0);
+
+        // New models from models.dev are added with context limit and rates.
+        let lith = &prices.models["gemini-5-lithium"];
+        assert_eq!(lith.title, "Gemini 5 Lithium");
+        assert_eq!(lith.context, Some(2_000_000));
+        assert_eq!((lith.t[0].1.input, lith.t[0].1.cache, lith.t[0].1.out), (1.2, 0.06, 6.0));
+
+        assert!(prices.models.contains_key("claude-haiku-5-5"));
+        assert!(prices.models.contains_key("gpt-6.2-sol"));
+
+        // Non-chat, latest aliases, dated snapshots, and healthcare variants are excluded.
+        assert!(!prices.models.contains_key("gemini-embedding-2"));
+        assert!(!prices.models.contains_key("gemini-flash-latest"));
+        assert!(!prices.models.contains_key("claude-opus-4-5-20251101"));
+        assert!(!prices.models.contains_key("gpt-6.2-sol-healthcare"));
+        assert!(!prices.models.contains_key("gpt-4o-2024-11-20"));
     }
 
     #[test]

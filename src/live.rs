@@ -554,7 +554,7 @@ pub struct Shared {
     pub i18n_dict: Option<String>,
     pub i18n_rules: Option<String>,
     pub i18n_rev: u64,
-    /// Optional online price table from `ncdeng/agy-zh-pack`'s `data/prices.json`.
+    /// Optional online price table synced from `data/prices.json` (plus `models.dev` fallback).
     pub online_prices: Option<OnlinePrices>,
     /// Conversations currently running, for the restart button's warning.
     pub running: usize,

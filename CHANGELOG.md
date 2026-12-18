@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [v0.5.12] - 2026-12-19
+
+### 新增 (Added)
+- **支持 Gemini Helium 计价与识别**：在内置默认模型规则与本仓库自维护 `data/prices.json` 中新增 `Gemini Helium`（`gemini-helium`，1M 上下文，`$1.50` 输入 / `$0.075` 缓存读 / `$7.50` 输出），置于 `flash-worker` 与 `orchestrator` 规则之前，兼容直接调用及 Orchestrator 执行器调度；老用户现有 `config.toml` 升级后自动补齐规则。
+- **独立维护词典与价格表并接入 `models.dev` 兜底**：本仓库新增 `data/prices.json` 与 `data/meta.json`，在线数据同步（`i18n/zh-CN.json`、`i18n/zh-CN.rules.json`、`data/prices.json`）切换至本仓库 `Caph-dev/agy-statusline`，不再依赖外部上游仓库；同步时按需拉取 `https://models.dev/api.json` 作为未知新模型的兜底补充源（仅追加 Google / Anthropic / OpenAI 常规聊天模型，绝不覆盖本仓库维护的定价与历史分时调价档位，不可达时静默跳过）。
+- **更新中文界面词典**：补充 Gemini Helium 新增的 `Minimal` 思考强度（`最低`）及相关模型/Orchestrator 词条，同时合入 1 条未同步词条与 1 条升级提示正则规则。
+
 ## [v0.5.11] - 2026-12-18
 
 ### 修复 (Fixed)
@@ -199,7 +206,8 @@
 - 统一由实时引擎驱动右侧辅助面板，移除旧版 transcript 桥接代码。
 - 修复 Antigravity 重启后查找未加载对话、按模型列表匹配首页额度组、跟随系统明暗主题、`language_server` 断开后自动退出以及面板轮询同步等问题。
 
-[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.11...HEAD
+[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.12...HEAD
+[v0.5.12]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.11...v0.5.12
 [v0.5.11]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.10...v0.5.11
 [v0.5.10]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.5...v0.5.10
 [v0.5.9]: https://github.com/BlueOcean223/agy-statusline/compare/v0.5.8...v0.5.9

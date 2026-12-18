@@ -2292,7 +2292,7 @@
             <span></span>
           </label>
         </div>
-        ${openTip === 'zh' ? `<div class="tip-drawer">${tr('将 Antigravity 主界面与 Swarm 面板文案实时译为中文，词典来源于 agy-zh-pack。打开或关闭均立刻生效，无需刷新窗口。', 'Translates Antigravity UI and Swarm panes into Simplified Chinese in real time using the agy-zh-pack dictionary. Takes effect immediately without reload.')}</div>` : ''}
+        ${openTip === 'zh' ? `<div class="tip-drawer">${tr('将 Antigravity 主界面与 Swarm 面板文案实时译为中文，词典基于 agy-zh-pack 并在本仓库持续维护。打开或关闭均立刻生效，无需刷新窗口。', 'Translates Antigravity UI and Swarm panes into Simplified Chinese in real time using the built-in dictionary (based on agy-zh-pack and maintained in this repo). Takes effect immediately without reload.')}</div>` : ''}
 
         <div class="item">
           <div class="item-info">
@@ -2768,7 +2768,10 @@
     }
     const dNotes = [];
     if (ds.error) dNotes.push(`<div class="err">${tr('同步失败：', 'Sync failed: ')}${esc(ds.error)}</div>`);
-    if (ds.synced_at) dNotes.push(`<div>${esc(ds.source_host)} @ ${esc(ds.commit)} · ${tr('价格表', 'Prices')} ${esc(ds.prices_updated || '—')}</div>`);
+    if (ds.synced_at) {
+      const mdNote = ds.models_dev_added > 0 ? ` · +${ds.models_dev_added} models.dev` : '';
+      dNotes.push(`<div>${esc(ds.source_host)} @ ${esc(ds.commit)} · ${tr('价格表', 'Prices')} ${esc(ds.prices_updated || '—')}${mdNote}</div>`);
+    }
     dDet.innerHTML = dNotes.join('');
     dDet.classList.toggle('hidden', dNotes.length === 0);
 

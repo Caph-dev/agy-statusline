@@ -77,7 +77,7 @@ impl ModelRule {
     }
 }
 
-/// Online price table matching `agy-zh-pack`'s `data/prices.json` schema.
+/// Online price table matching the `data/prices.json` schema (with optional `models.dev` fallback entries).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct OnlinePrices {
     #[serde(default)]
@@ -90,6 +90,8 @@ pub struct OnlinePrices {
 pub struct OnlineModelPrice {
     #[serde(default)]
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
     #[serde(default)]
     pub t: Vec<(Option<String>, OnlineRate)>,
 }
@@ -175,7 +177,10 @@ pub fn effective_model_rules(base: &[ModelRule], online: Option<&OnlinePrices>) 
             pattern,
             display_name: title.clone(),
             short_name: short.clone(),
-            context_limit: if id.to_ascii_lowercase().contains("claude") { 200_000 } else { 1_000_000 },
+            context_limit: op
+                .context
+                .filter(|&c| c > 0)
+                .unwrap_or_else(|| if id.to_ascii_lowercase().contains("claude") { 200_000 } else { 1_000_000 }),
             input_per_m: last.input_per_m,
             cache_read_per_m: last.cache_read_per_m,
             cache_write_per_m: last.cache_write_per_m,
@@ -364,7 +369,7 @@ pub struct Config {
     /// Install a new release automatically once it has been out for a day (needs `online_updates`;
     /// off by default, following `agy-zh-pack` v2.0.35).
     pub auto_update: bool,
-    /// Periodically sync i18n dictionary & prices.json from ncdeng/agy-zh-pack.
+    /// Periodically sync i18n dictionary & prices.json (plus optional models.dev fallback).
     pub online_data_sync: bool,
     /// Highlight single model calls at or above this USD threshold (0 disables the alert).
     pub costly_call_usd: f64,
@@ -582,6 +587,9 @@ pub fn default_model_rules() -> Vec<ModelRule> {
             "gemini-4-argon",
             ca_tiers(),
         ),
+        // Gemini Helium (successor to Hydrogen); placed before `flash-worker` / `orchestrator`
+        // so an Orchestrator executor labelled "Gemini Helium (Orchestrator)" maps to Helium.
+        rule("helium", "Gemini Helium", "Helium", 1_000_000, 1.50, 0.075, 0.0, 7.50, "gemini-helium", vec![]),
         // Orchestrator's executor model; backend labels it "Gemini 4 Hydrogen (Orchestrator)".
         rule(
             "flash-worker",
@@ -1076,6 +1084,28 @@ pub fn apply_config_patch(plugin_data: &Path, patch: ConfigPatch) -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_helium_matches_direct_and_orchestrator_calls() {
+        let pricer = crate::pricing::Pricer::from_rules(default_model_rules(), 0);
+
+        let (r, rates) =
+            pricer.rates(&crate::call::ModelId::new("gemini-helium", "Gemini Helium (Minimal)"), 0).unwrap();
+        assert_eq!(r.display_name, "Gemini Helium");
+        assert_eq!(r.short_name, "Helium");
+        assert_eq!(r.online_key, "gemini-helium");
+        assert_eq!(rates, crate::pricing::Rates::new(1.50, 0.075, 0.0, 7.50));
+
+        // When Orchestrator offloads to Helium on `flash-worker`, display name wins over `flash-worker`.
+        let orch_helium =
+            pricer.rule(&crate::call::ModelId::new("flash-worker", "Gemini Helium (Orchestrator)")).unwrap();
+        assert_eq!(orch_helium.short_name, "Helium");
+
+        // Legacy Hydrogen Orchestrator records still resolve to Hydrogen.
+        let orch_hydrogen =
+            pricer.rule(&crate::call::ModelId::new("flash-worker", "Gemini 4 Hydrogen (Orchestrator)")).unwrap();
+        assert_eq!(orch_hydrogen.short_name, "Hydrogen");
+    }
 
     #[test]
     fn carbon_price_tier_switches_at_pt_midnight() {

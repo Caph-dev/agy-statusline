@@ -16,7 +16,7 @@
 | **CDP 渲染注入** | `src/cdp.rs`、`web/bar.js` | 每 3 秒扫描 `DevToolsActivePort`，向主窗口与 Swarm iframe 注入纯渲染脚本 `bar.js` 与 `i18n/translator.js`（v15）；同步全局临时英文快捷键、关闭中文时即时还原英文，并自动重载卡死在 `"plugin unavailable"` 的侧边栏面板 |
 | **跨平台重启守卫** | `src/relaunch.rs` | macOS（`nohup` 脱离）与 Windows（两段式 PowerShell 脱离 Job Object）调试重启，触发前核验主进程命令行防误重启；macOS 下支持在 `~/Applications` 创建与注销移除轻量调试启动器 |
 | **一行安装脚本** | `install.sh`、`install.ps1` | 拉取最新 GitHub Release、校验 `SHA256SUMS` 并安全安装/卸载（保护 `.git` 与符号链接、macOS 自动清 quarantine 并可选创建启动器、Windows 支持热替换运行中 `.exe`） |
-| **更新与数据同步** | `src/updater.rs` | 自动识别环境变量与系统代理；支持 GitHub Releases `SHA256SUMS` 校验自更新（含备份回滚与开发目录保护），以及按 commit 同步 `agy-zh-pack` 词典与价格表 |
+| **更新与数据同步** | `src/updater.rs` | 自动识别环境变量与系统代理；支持 GitHub Releases `SHA256SUMS` 校验自更新（含备份回滚与开发目录保护），以及按 commit 同步本仓库自维护词典与价格表（含 `models.dev` 新模型兜底） |
 | **生命周期 Hook** | `src/hook.rs`、`hooks.json` | 响应会话/工具事件，向 sidecar 发送本地 UDP 通知（≤10ms）触发即时刷新 |
 | **侧边栏前端** | `web/index.html`、`web/app.js`、`web/styles.css` | 编译期嵌入二进制的 5 标签页前端（Overview / Turns / Usage / Theme / Settings） |
 
