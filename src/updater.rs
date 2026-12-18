@@ -312,18 +312,70 @@ fn expected_asset_name(ver: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- GitHub Releases check & install
 
+fn parse_release_tag_from_url(url: &str) -> Option<String> {
+    let rest = url.split_once("/releases/tag/")?.1;
+    let tag = rest.split(['?', '#', '/']).next()?.trim();
+    let ver = tag.strip_prefix('v').unwrap_or(tag);
+    if !ver.is_empty() && ver.as_bytes()[0].is_ascii_digit() { Some(tag.to_string()) } else { None }
+}
+
+fn release_from_tag(tag: &str, prev: Option<&ReleaseInfo>) -> ReleaseInfo {
+    let ver = tag.trim_start_matches('v').to_string();
+    let target_asset = expected_asset_name(&ver).unwrap_or_default();
+    let asset_url = if target_asset.is_empty() {
+        String::new()
+    } else {
+        format!("https://github.com/{REPO}/releases/download/{tag}/{target_asset}")
+    };
+    let sha256_url = format!("https://github.com/{REPO}/releases/download/{tag}/SHA256SUMS");
+    let same = prev.filter(|p| p.latest == ver);
+    ReleaseInfo {
+        latest: ver,
+        published_at: same.map(|p| p.published_at.clone()).unwrap_or_default(),
+        html_url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
+        notes: same.map(|p| p.notes.clone()).unwrap_or_default(),
+        asset_name: target_asset,
+        asset_url,
+        sha256_url,
+        checked_at: now_ms(),
+        error: None,
+    }
+}
+
+fn check_release_via_redirect(agent: &ureq::Agent, prev: Option<&ReleaseInfo>) -> Result<ReleaseInfo, String> {
+    let url = format!("https://github.com/{REPO}/releases/latest");
+    let resp = agent.head(&url).call().map_err(|e| format!("{e}"))?;
+    let tag = parse_release_tag_from_url(resp.get_url())
+        .ok_or_else(|| format!("unexpected redirect URL: {}", resp.get_url()))?;
+    Ok(release_from_tag(&tag, prev))
+}
+
+fn normalize_restored_install_state(st: &mut InstallState, current: &str, now: i64) -> bool {
+    let stuck_in_progress =
+        matches!(st.status.as_str(), "downloading" | "verifying" | "installing") && now - st.at_ms > 5 * 60_000;
+    let obsolete_failure =
+        st.status == "failed" && !st.version.is_empty() && cmp_ver(&st.version, current) != std::cmp::Ordering::Greater;
+    if stuck_in_progress || obsolete_failure {
+        st.status = "idle".into();
+        st.error = None;
+        return true;
+    }
+    false
+}
+
 pub fn check_release(plugin_data: &Path) -> Result<ReleaseInfo, String> {
-    {
+    let prev = {
         let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
         if rt.checking_release {
             return Ok(rt.release.clone());
         }
         rt.checking_release = true;
-    }
+        rt.release.clone()
+    };
 
-    let res = (|| -> Result<ReleaseInfo, String> {
-        let agent = make_agent(20);
-        let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let agent = make_agent(20);
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let api_res = (|| -> Result<ReleaseInfo, String> {
         let text = fetch_text(&agent, &url)?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("bad release JSON: {e}"))?;
         let tag = v["tag_name"].as_str().ok_or("release missing tag_name")?;
@@ -356,6 +408,10 @@ pub fn check_release(plugin_data: &Path) -> Result<ReleaseInfo, String> {
             error: None,
         })
     })();
+    let res = match api_res {
+        Ok(info) => Ok(info),
+        Err(api_err) => check_release_via_redirect(&agent, Some(&prev)).map_err(|_| api_err),
+    };
 
     let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
     rt.checking_release = false;
@@ -1301,13 +1357,14 @@ pub fn start_background(plugin_data: PathBuf, shared: SharedRef) {
     }
     if let Ok(text) = fs::read_to_string(plugin_data.join("update-state.json"))
         && let Ok(mut st) = serde_json::from_str::<InstallState>(&text)
-        && let Ok(mut rt) = runtime().lock()
     {
-        if matches!(st.status.as_str(), "downloading" | "verifying" | "installing") && now_ms() - st.at_ms > 5 * 60_000
-        {
-            st.status = "idle".into();
+        let cleaned = normalize_restored_install_state(&mut st, CURRENT_VERSION, now_ms());
+        if let Ok(mut rt) = runtime().lock() {
+            rt.install = st.clone();
         }
-        rt.install = st;
+        if cleaned && let Ok(s) = serde_json::to_string_pretty(&st) {
+            let _ = write_atomic(&plugin_data.join("update-state.json"), &s);
+        }
     }
 
     let cfg = load_config(&plugin_data);
@@ -1622,5 +1679,55 @@ mod tests {
         assert!(!st.auto && !st.told);
         assert_eq!(auto_update_notice("en", "0.6.0"), "agy-statusline was updated to v0.6.0 automatically");
         assert_eq!(auto_update_notice("zh", "0.6.0"), "agy-statusline 已自动更新到 v0.6.0");
+    }
+
+    #[test]
+    fn clears_obsolete_failure_and_parses_release_redirect_fallback() {
+        // An old failure for v0.5.10 is cleared once running v0.5.12.
+        let mut old_fail = InstallState {
+            status: "failed".into(),
+            version: "0.5.10".into(),
+            at_ms: 100,
+            error: Some("os error 5".into()),
+            ..Default::default()
+        };
+        assert!(normalize_restored_install_state(&mut old_fail, "0.5.12", 200));
+        assert_eq!(old_fail.status, "idle");
+        assert!(old_fail.error.is_none());
+
+        // A failure for a still-newer version stays visible.
+        let mut newer_fail = InstallState {
+            status: "failed".into(),
+            version: "0.5.13".into(),
+            at_ms: 100,
+            error: Some("network".into()),
+            ..Default::default()
+        };
+        assert!(!normalize_restored_install_state(&mut newer_fail, "0.5.12", 200));
+        assert_eq!(newer_fail.status, "failed");
+
+        // Redirect URL parsing and fallback ReleaseInfo construction.
+        assert_eq!(
+            parse_release_tag_from_url("https://github.com/Caph-dev/agy-statusline/releases/tag/v0.5.12"),
+            Some("v0.5.12".to_string())
+        );
+        assert_eq!(
+            parse_release_tag_from_url("https://github.com/Caph-dev/agy-statusline/releases/tag/v0.5.12?foo=1"),
+            Some("v0.5.12".to_string())
+        );
+        assert!(parse_release_tag_from_url("https://github.com/Caph-dev/agy-statusline/releases").is_none());
+
+        let cached = ReleaseInfo {
+            latest: "0.5.12".into(),
+            published_at: "2026-12-18T17:06:12Z".into(),
+            notes: "cached notes".into(),
+            ..Default::default()
+        };
+        let rel = release_from_tag("v0.5.12", Some(&cached));
+        assert_eq!(rel.latest, "0.5.12");
+        assert_eq!(rel.published_at, "2026-12-18T17:06:12Z");
+        assert_eq!(rel.notes, "cached notes");
+        assert_eq!(rel.sha256_url, format!("https://github.com/{REPO}/releases/download/v0.5.12/SHA256SUMS"));
+        assert!(rel.error.is_none());
     }
 }
