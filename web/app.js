@@ -947,6 +947,12 @@
           ${kv(tr('平均首字', 'Avg TTFT'), speed.avgTtftMs ? (speed.avgTtftMs / 1000).toFixed(1) + 's' : '—')}
           ${kv(tr('上次上下文 Δ', 'Last ctx Δ'), (ctx.delta >= 0 ? '+' : '') + fmtTok(ctx.delta))}
         </div>
+        <div class="model-speeds" title="${tr(`总输出 token ÷ 总流式秒数。仅统计输出 ≥ ${speed.minCallOutput} token 且流式时长 ≥ ${speed.minCallMs} ms 的调用，不限输入长度。`, `Total output tokens / total streaming seconds. Calls need ≥ ${speed.minCallOutput} output tokens and ≥ ${speed.minCallMs} ms of streaming. No input minimum.`)}">
+          ${kv(tr('模型平均 TPS', 'Avg TPS by model'), tr(`累计 ≥ ${speed.minTotalOutput} token 且 ≥ ${speed.minTotalSec} 秒`, `Total ≥ ${speed.minTotalOutput} tokens and ≥ ${speed.minTotalSec} s`))}
+          ${speed.byModel.map(s => kv(esc(s.model || tr('未知模型', 'Unknown model')),
+            `<span class="sec-meta">${tr(`${s.samples} 次`, `${s.samples} ${s.samples === 1 ? 'call' : 'calls'}`)}</span> · ${s.avgTps == null ? tr('样本不足', 'Insufficient data') : s.avgTps.toFixed(1) + ' tok/s'}`)).join('') ||
+            `<span class="sec-meta">${tr('暂无符合条件的调用', 'No qualifying calls yet')}</span>`}
+        </div>
         ${speed.series.length >= 2 ? `<div class="spark-wrap"><span class="spark-lbl">${tr('TPS 趋势', 'TPS trend')}</span>${sparkAreaSvg(speed.series, 'var(--k-timing)', 'tps-grad')}</div>` : ''}
         ${ctx.series.length >= 2 ? `<div class="spark-wrap"><span class="spark-lbl">${tr('上下文增长', 'Context growth')}</span>${sparkAreaSvg(ctx.series, 'var(--k-context)', 'ctx-grad')}</div>` : ''}
       </div>

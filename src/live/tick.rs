@@ -709,8 +709,8 @@ impl Engine {
         let known_git: HashSet<String> = self.git.keys().cloned().collect();
 
         let mut keep = want;
-        keep.extend(visible);
-        let transcripts = self.plan_transcripts(&convs, true);
+        keep.extend(visible.iter().cloned());
+        let transcripts = self.plan_transcripts(&convs, true, &visible);
         let step_times = self.plan_step_times(&convs, true);
         ConvPlan {
             ls: self.ls.clone(),
@@ -755,7 +755,7 @@ impl Engine {
         if convs.is_empty() {
             return None;
         }
-        let transcripts = self.plan_transcripts(&convs, false);
+        let transcripts = self.plan_transcripts(&convs, false, &HashSet::new());
         let step_times = self.plan_step_times(&convs, false);
         Some(ConvPlan {
             ls: self.ls.clone(),
@@ -800,12 +800,13 @@ impl Engine {
     }
 
     /// The transcripts to read alongside `convs`: theirs, and with `resync` those of recently
-    /// changed conversations that still have undated or unlabeled calls. Late-flushed
-    /// transcript.jsonl entries are picked up that way without an LS RPC, only for a while: some
-    /// records never get a label, and re-reading every transcript every second is costly with
-    /// many subagents.
-    fn plan_transcripts(&self, convs: &[ConvReq], resync: bool) -> Vec<(String, ReadPos)> {
-        let mut ids: Vec<&str> = convs.iter().map(ConvReq::id).collect();
+    /// changed conversations that still have undated or unlabeled calls plus the on-screen ones
+    /// whose transcript file changed since it was last read (so a compaction that adds no model
+    /// call is still picked up immediately). Late-flushed transcript.jsonl entries are picked up
+    /// without an LS RPC, only for a while: some records never get a label, and re-reading every
+    /// transcript every second is costly with many subagents.
+    fn plan_transcripts(&self, convs: &[ConvReq], resync: bool, watch: &HashSet<String>) -> Vec<(String, ReadPos)> {
+        let mut ids: Vec<String> = convs.iter().map(|r| r.id().to_string()).collect();
         if resync {
             let mut late: Vec<&str> = self
                 .convs
@@ -813,17 +814,33 @@ impl Engine {
                 .filter(|(_, c)| c.changed_at.is_some_and(|t| t.elapsed() < RESYNC_WINDOW))
                 .filter(|(_, c)| c.calls.iter().any(|call| call.has_usage() && (!call.dated || call.label.is_none())))
                 .map(|(id, _)| id.as_str())
-                .filter(|id| !ids.contains(id))
+                .filter(|id| !ids.iter().any(|x| x == id))
                 .collect();
             late.sort();
-            ids.extend(late);
+            ids.extend(late.into_iter().map(str::to_string));
+            let mut changed: Vec<&str> = watch
+                .iter()
+                .map(String::as_str)
+                .filter(|id| !ids.iter().any(|x| x == id))
+                .filter(|id| self.transcript_file_changed(id))
+                .collect();
+            changed.sort();
+            ids.extend(changed.into_iter().map(str::to_string));
         }
         ids.into_iter()
             .map(|id| {
-                let at = self.convs.get(id).and_then(|c| c.transcript.as_ref()).map(Transcript::position);
-                (id.to_string(), at.unwrap_or_default())
+                let at = self.convs.get(&id).and_then(|c| c.transcript.as_ref()).map(Transcript::position);
+                (id, at.unwrap_or_default())
             })
             .collect()
+    }
+
+    /// True when `id`'s transcript.jsonl exists and changed since the engine last read it.
+    fn transcript_file_changed(&self, id: &str) -> bool {
+        let Some(conv) = self.convs.get(id) else { return false };
+        let Ok(md) = std::fs::metadata(crate::transcript::transcript_path(&self.app_data, id)) else { return false };
+        let observed = (md.len(), crate::convdb::mtime_ms(&md));
+        conv.transcript.as_ref().is_none_or(|t| t.observed_size() != observed)
     }
 
     /// Queues historical subagents named in the transcripts of `seeds`, each probed once (see
@@ -1532,7 +1549,7 @@ mod tests {
     fn round(e: &mut Engine, id: &str, records: &[Value]) {
         let req = e.conv_req(id);
         let transcripts = e
-            .plan_transcripts(std::slice::from_ref(&req), false)
+            .plan_transcripts(std::slice::from_ref(&req), false, &HashSet::new())
             .into_iter()
             .map(|(id, at)| {
                 let chunk = crate::transcript::read_since(&e.app_data, &id, at);
@@ -1575,6 +1592,47 @@ mod tests {
         data.write(&a, &[1, 2, 3]);
         round(&mut e, &a, &[record_for(2), record_for(3)]);
         assert_eq!(dated_at(&e, 2), expect(3));
+    }
+
+    #[test]
+    fn a_visible_transcript_change_is_read_without_a_new_model_call() {
+        let data = TempData::new("watch");
+        let a = uuid(1);
+        data.write(&a, &[1, 2]);
+        let mut e = engine();
+        e.app_data = data.0.clone();
+        e.ls_loaded.insert(a.clone());
+        e.summaries.insert(a.clone(), Summary { step_count: 2, ..Default::default() });
+        e.convs.insert(a.clone(), Conv { loaded_once: true, loaded_steps: 2, ..Default::default() });
+        let interest = HashSet::from([a.clone()]);
+        let planned = |e: &mut Engine| {
+            let plan = e.plan_convs(&interest);
+            let ids: Vec<String> = plan.transcripts.iter().map(|(id, _)| id.clone()).collect();
+            e.apply_convs(plan.fetch());
+            ids
+        };
+
+        assert_eq!(planned(&mut e), vec![a.clone()], "reads the existing transcript once");
+        assert!(planned(&mut e).is_empty(), "unchanged file is not read again");
+
+        // Manual /compact appends a CHECKPOINT step but no model call.
+        let path = crate::transcript::transcript_path(&data.0, &a);
+        let old = std::fs::read_to_string(&path).unwrap();
+        let checkpoint = format!(
+            "{}\n",
+            json!({
+                "step_index": 3,
+                "type": "CHECKPOINT",
+                "status": "DONE",
+                "content": "summary",
+                "created_at": "2026-11-27T03:00:00Z"
+            })
+        );
+        std::fs::write(&path, old + &checkpoint).unwrap();
+        assert_eq!(planned(&mut e), vec![a.clone()], "the changed transcript is read promptly");
+        let t = e.convs[&a].transcript.as_ref().unwrap();
+        assert!(t.markers.ckpt.contains(&3));
+        assert!(t.checkpoints.contains_key(&3));
     }
 
     #[test]

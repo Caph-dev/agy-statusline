@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [v0.5.13] - 2026-12-20
+
+### 新增 (Added)
+- **概览按模型显示平均 TPS 和有效调用次数**：不限输入长度，单次输出至少 32 token 且流式时长至少 100 ms 才计入。每个模型累计输出达到 200 token 且流式时长达到 4 秒后，显示总输出除以总流式秒数；此前显示「样本不足」。会话均速按同一规则独立统计。
+
+### 修复 (Fixed)
+- **手动 `/compact` 后刷新上下文**：状态栏和概览在检测到压缩记录后更新压缩次数。有上下文分类明细时，先用保留的指令、工具等分类与压缩摘要估算用量，下一次模型调用后切回实际报告值。
+- **Windows 安装**：修复 PowerShell 5.1 下安装包校验和解压的兼容性问题。
+- **更新检查**：清除过期的失败状态，GitHub API 返回 403 时改用最新发布页的重定向检查版本。
+
 ## [v0.5.12] - 2026-12-19
 
 ### 新增 (Added)
@@ -206,7 +216,8 @@
 - 统一由实时引擎驱动右侧辅助面板，移除旧版 transcript 桥接代码。
 - 修复 Antigravity 重启后查找未加载对话、按模型列表匹配首页额度组、跟随系统明暗主题、`language_server` 断开后自动退出以及面板轮询同步等问题。
 
-[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.12...HEAD
+[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.13...HEAD
+[v0.5.13]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.12...v0.5.13
 [v0.5.12]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.11...v0.5.12
 [v0.5.11]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.10...v0.5.11
 [v0.5.10]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.5...v0.5.10

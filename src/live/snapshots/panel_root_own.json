@@ -354,8 +354,24 @@
   "speed": {
     "avgTps": 161.111111111,
     "avgTtftMs": 1075.0,
+    "byModel": [
+      {
+        "avgTps": 166.666666667,
+        "model": "Claude Opus 5.5",
+        "samples": 3
+      },
+      {
+        "avgTps": null,
+        "model": "Gemini 4 Neon (High)",
+        "samples": 1
+      }
+    ],
     "lastTps": 133.333333333,
     "lastTtftMs": 1200.0,
+    "minCallMs": 100.0,
+    "minCallOutput": 32,
+    "minTotalOutput": 200,
+    "minTotalSec": 4.0,
     "series": [
       125.0,
       133.333333333,

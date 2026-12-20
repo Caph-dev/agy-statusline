@@ -16,6 +16,21 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+/// Completed checkpoint steps after the last model call, if any: the count and the latest
+/// checkpoint's estimated summary tokens. Compaction adds a CHECKPOINT step but no model call,
+/// so the latest call's context window is stale until the next call completes.
+fn pending_compaction(eng: &Engine, id: &str, last: Option<&LiveCall>) -> Option<(usize, Option<u64>)> {
+    let last = last?;
+    let last_step = last.steps.iter().copied().max()?;
+    let t = eng.convs.get(id)?.transcript.as_ref()?;
+    let pending: Vec<u64> = t.markers.ckpt.iter().copied().filter(|&s| s > last_step).collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let latest = pending.iter().copied().max().unwrap_or(0);
+    Some((pending.len(), t.checkpoints.get(&latest).copied()))
+}
+
 /// A call with usage and its cost.
 #[derive(Clone, Copy)]
 pub(super) struct Priced<'a> {
@@ -175,7 +190,29 @@ impl<'a> ViewReq<'a> {
                 prev_used = c.ctx_used;
             }
         }
-        let compactions = by_ck.max(by_drop);
+        let pending_compaction = pending_compaction(eng, id, last);
+        let mut compactions = by_ck.max(by_drop);
+        if let Some((pending, _)) = pending_compaction {
+            compactions += pending;
+        }
+        let mut ctx_used = last.map(|c| c.ctx_used);
+        let mut ctx_breakdown = last.and_then(|c| c.ctx_breakdown.as_ref()).map(CtxBreakdown::bar_groups);
+        if let Some((_, Some(summary_tokens))) = pending_compaction
+            && let Some(c) = last
+            && let Some(bd) = &c.ctx_breakdown
+        {
+            let non_chat: u64 = bd.groups.iter().filter(|g| g.kind != "chat").map(|g| g.tokens).sum();
+            if non_chat > 0 && c.ctx_used > 0 {
+                ctx_used = Some(non_chat.saturating_add(summary_tokens).min(c.ctx_used));
+                if let Some(groups) = &mut ctx_breakdown {
+                    if let Some(chat) = groups.iter_mut().find(|g| g.kind == "chat") {
+                        chat.tokens = summary_tokens;
+                    } else {
+                        groups.push(CtxBarGroup { kind: "chat".into(), tokens: summary_tokens });
+                    }
+                }
+            }
+        }
         let s = eng.summaries.get(id);
         let sc = eng.sub_steps.get(id);
 
@@ -228,9 +265,9 @@ impl<'a> ViewReq<'a> {
             waiting,
             model: last.map(|c| c.model.display.clone()),
             resp_model: last.map(|c| c.model.raw.clone()),
-            ctx_used: last.map(|c| c.ctx_used),
+            ctx_used,
             ctx_max,
-            ctx_breakdown: last.and_then(|c| c.ctx_breakdown.as_ref()).map(CtxBreakdown::bar_groups),
+            ctx_breakdown,
             compactions,
             cache_read: last.map(|c| c.tokens.cache_read),
             cache_write: last.map(|c| c.tokens.cache_write),

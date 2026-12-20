@@ -31,8 +31,11 @@ pub struct StepInfo {
 pub struct Transcript {
     pos: ReadPos,
     mtime_ms: i64,
+    seen_len: u64,
     pub steps: HashMap<u64, StepInfo>,
     pub markers: StepMarkers,
+    /// CHECKPOINT step index → estimated tokens of its summary content.
+    pub checkpoints: HashMap<u64, u64>,
     /// Candidate subagent conversation ids seen in this transcript (used only as load hints;
     /// actual parent-child ownership still comes from `GetAllCascadeTrajectories`).
     pub subagent_hints: HashSet<String>,
@@ -64,9 +67,13 @@ pub struct TranscriptChunk {
     end: u64,
     steps: HashMap<u64, StepInfo>,
     markers: StepMarkers,
+    /// CHECKPOINT step index → estimated tokens of its summary content.
+    checkpoints: HashMap<u64, u64>,
     subagent_hints: HashSet<String>,
     /// Modification time of the file when read (0 if missing).
     mtime_ms: i64,
+    /// File length when read.
+    len: u64,
 }
 
 /// `brain/<id>/.system_generated/logs`: the conversation's transcripts.
@@ -87,6 +94,7 @@ pub fn read_since(app_data: &Path, id: &str, at: ReadPos) -> TranscriptChunk {
     let Ok(md) = f.metadata() else { return chunk };
     chunk.mtime_ms = mtime_ms(&md);
     let len = md.len();
+    chunk.len = len;
     let start = if len < from {
         chunk.reset = true;
         chunk.end = 0;
@@ -110,6 +118,13 @@ pub fn read_since(app_data: &Path, id: &str, at: ReadPos) -> TranscriptChunk {
             chunk.markers.user.insert(idx);
         } else if kind == "CHECKPOINT" {
             chunk.markers.ckpt.insert(idx);
+            let content = v["content"].as_str().unwrap_or("");
+            let truncated =
+                v["truncated_fields"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some("content")));
+            let tokens =
+                if truncated { checkpoint_full_tokens(app_data, id, idx) } else { Some(estimate_tokens(content)) }
+                    .unwrap_or_else(|| estimate_tokens(content));
+            chunk.checkpoints.insert(idx, tokens);
         }
         let at_ms = v["created_at"].as_str().and_then(crate::live::parse_ts).unwrap_or(0);
         let label = (kind == "PLANNER_RESPONSE").then(|| {
@@ -138,6 +153,11 @@ impl Transcript {
         self.mtime_ms
     }
 
+    /// File length and modification time at the last merged read.
+    pub fn observed_size(&self) -> (u64, i64) {
+        (self.seen_len, self.mtime_ms)
+    }
+
     /// Merges a chunk read from [`Transcript::position`]. Returns `None`, merging nothing, if
     /// another chunk was merged since that read was started (the read is stale); otherwise
     /// whether any new line was parsed.
@@ -152,16 +172,46 @@ impl Transcript {
             self.steps.clear();
             self.markers.user.clear();
             self.markers.ckpt.clear();
+            self.checkpoints.clear();
             self.subagent_hints.clear();
         }
         let parsed_new = chunk.end != offset;
         self.steps.extend(chunk.steps);
         self.markers.user.extend(chunk.markers.user);
         self.markers.ckpt.extend(chunk.markers.ckpt);
+        self.checkpoints.extend(chunk.checkpoints);
         self.subagent_hints.extend(chunk.subagent_hints);
+        self.seen_len = chunk.len;
         self.pos = ReadPos { offset: chunk.end, merged: self.pos.merged + 1 };
         Some(parsed_new)
     }
+}
+
+/// Rough token estimate for summary text: ASCII averages about three characters per token,
+/// while non-ASCII (CJK and other scripts) is denser, roughly 1.5 characters per token.
+fn estimate_tokens(s: &str) -> u64 {
+    let mut ascii = 0u64;
+    let mut other = 0u64;
+    for ch in s.chars() {
+        if ch.is_ascii() { ascii += 1 } else { other += 1 }
+    }
+    (ascii + other * 2) / 3
+}
+
+/// Reads a CHECKPOINT step's full summary content from `transcript_full.jsonl`, used when the
+/// compact `transcript.jsonl` truncated it. Runs off the engine lock, from [`read_since`].
+fn checkpoint_full_tokens(app_data: &Path, id: &str, step: u64) -> Option<u64> {
+    let f = File::open(logs_dir(app_data, id).join("transcript_full.jsonl")).ok()?;
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        if !line.contains("CHECKPOINT") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        if v["type"].as_str() == Some("CHECKPOINT") && v["step_index"].as_u64() == Some(step) {
+            return v["content"].as_str().map(estimate_tokens);
+        }
+    }
+    None
 }
 
 /// Scans `brain/<id>/.system_generated/logs/transcript.jsonl` for `USER_INPUT` and `CHECKPOINT`
@@ -728,6 +778,40 @@ mod tests {
     fn hint_line(sub: &str) -> String {
         let content = format!("[Message] timestamp=2026-11-27T01:00:00Z sender={sub} priority=HIGH");
         format!("{}\n", json!({ "step_index": 4, "type": "SYSTEM_MESSAGE", "content": content }))
+    }
+
+    #[test]
+    fn checkpoint_summary_tokens_use_full_transcript_when_compact_one_is_truncated() {
+        let f = Fixture::new("checkpoint");
+        let full = "summary text ".repeat(300) + &"压缩摘要".repeat(120);
+        let compact: String = full.chars().take(40).collect();
+        let checkpoint = |content: &str, truncated: bool| {
+            let mut v = json!({
+                "step_index": 3,
+                "type": "CHECKPOINT",
+                "status": "DONE",
+                "content": content,
+                "created_at": "2026-11-27T01:00:00Z"
+            });
+            if truncated {
+                v["truncated_fields"] = json!(["content"]);
+            }
+            format!("{v}\n")
+        };
+        fs::write(logs_dir(&f.dir, f.id).join("transcript_full.jsonl"), checkpoint(&full, false)).unwrap();
+
+        let mut t = Transcript::default();
+        f.write(&checkpoint(&compact, true));
+        assert_eq!(t.apply(f.read(&t)), Some(true));
+        assert!(t.markers.ckpt.contains(&3));
+        assert_eq!(t.checkpoints.get(&3), Some(&estimate_tokens(&full)));
+
+        // Without truncation the line itself is enough (no full file needed).
+        let f = Fixture::new("checkpoint-inline");
+        let mut t = Transcript::default();
+        f.write(&checkpoint(&full, false));
+        assert_eq!(t.apply(f.read(&t)), Some(true));
+        assert_eq!(t.checkpoints.get(&3), Some(&estimate_tokens(&full)));
     }
 
     #[test]

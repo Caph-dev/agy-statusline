@@ -196,8 +196,19 @@
   "speed": {
     "avgTps": 197.619047619,
     "avgTtftMs": 550.0,
+    "byModel": [
+      {
+        "avgTps": 197.619047619,
+        "model": "Claude Opus 5.5",
+        "samples": 2
+      }
+    ],
     "lastTps": 200.0,
     "lastTtftMs": 500.0,
+    "minCallMs": 100.0,
+    "minCallOutput": 32,
+    "minTotalOutput": 200,
+    "minTotalSec": 4.0,
     "series": [
       150.0,
       200.0

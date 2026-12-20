@@ -191,8 +191,19 @@
   "speed": {
     "avgTps": null,
     "avgTtftMs": null,
+    "byModel": [
+      {
+        "avgTps": null,
+        "model": "Claude Opus 5.5",
+        "samples": 0
+      }
+    ],
     "lastTps": null,
     "lastTtftMs": null,
+    "minCallMs": 100.0,
+    "minCallOutput": 32,
+    "minTotalOutput": 200,
+    "minTotalSec": 4.0,
     "series": [],
     "wallSec": 0.0
   },

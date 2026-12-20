@@ -1933,6 +1933,69 @@ mod tests {
     }
 
     #[test]
+    fn compaction_checkpoint_updates_context_until_next_call() {
+        use crate::call::CtxGroup;
+        let mut eng = test_support::engine();
+        let cfg = test_support::view_config();
+        let clock = test_support::clock();
+        let id = test_support::uuid(1);
+        let breakdown = |chat: u64| CtxBreakdown {
+            total: 19_000 + chat,
+            groups: vec![
+                CtxGroup { kind: "system".into(), tokens: 4_000, items: Vec::new() },
+                CtxGroup { kind: "tools".into(), tokens: 15_000, items: Vec::new() },
+                CtxGroup { kind: "chat".into(), tokens: chat, items: Vec::new() },
+            ],
+        };
+        let call = |step: u64, checkpoint: i64, ctx_used: u64, chat: u64| LiveCall {
+            call: Call {
+                conv_id: id.clone(),
+                source: crate::call::DESKTOP,
+                model: ModelId::new("gemini-4-neon", "Gemini 4 Neon"),
+                tokens: Tokens { input: 1_000, output: 100, ..Default::default() },
+                at_ms: clock.now - 60_000,
+                steps: vec![step],
+                ctx_used,
+                ctx_max: 512_000,
+                ctx_breakdown: Some(breakdown(chat)),
+                checkpoint,
+                ..Default::default()
+            },
+            dated: true,
+            ..Default::default()
+        };
+        let mut t = Transcript::default();
+        t.markers.ckpt.insert(186);
+        t.checkpoints.insert(186, 6_140);
+        eng.convs.insert(
+            id.clone(),
+            Conv { calls: vec![call(185, -1, 381_357, 362_357)], transcript: Some(t), ..Default::default() },
+        );
+        eng.summaries.insert(
+            id.clone(),
+            Summary { status: "CASCADE_RUN_STATUS_IDLE".into(), step_count: 187, ..Default::default() },
+        );
+
+        let panes = HashSet::from([id.clone()]);
+        let payload = eng.build_payload(&panes, &cfg, None, clock);
+        let v = &payload.views[&id];
+        assert_eq!(v.main.compactions, 1, "the checkpoint counts right away");
+        assert_eq!(v.main.ctx_used, Some(19_000 + 6_140), "context drops to instructions + summary");
+        let groups = v.main.ctx_breakdown.as_ref().expect("breakdown kept");
+        assert_eq!(groups.iter().find(|g| g.kind == "chat").unwrap().tokens, 6_140);
+        let panel = eng.panel(&id, &cfg, None, clock);
+        assert_eq!(panel.ctx.left, 512_000 - (19_000 + 6_140));
+
+        // The next model call brings an authoritative context and is not overridden.
+        eng.convs.get_mut(&id).unwrap().calls.push(call(187, 0, 25_562, 6_562));
+        let payload = eng.build_payload(&panes, &cfg, None, clock);
+        let v = &payload.views[&id];
+        assert_eq!(v.main.compactions, 1, "already counted by the new call");
+        assert_eq!(v.main.ctx_used, Some(25_562));
+        assert_eq!(v.main.ctx_breakdown.as_ref().unwrap().iter().find(|g| g.kind == "chat").unwrap().tokens, 6_562);
+    }
+
+    #[test]
     fn apply_summaries_tracks_parent_root_and_ls_loaded() {
         let mut eng = Engine::new(LsClient::new("127.0.0.1:0", "tok", false));
         eng.apply_summaries(&json!({

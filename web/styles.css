@@ -685,6 +685,15 @@ a:hover { text-decoration: underline; }
   text-align: right;
 }
 
+.model-speeds {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.model-speeds .kv-k { white-space: normal; overflow-wrap: anywhere; }
+.model-speeds .kv-row:not(:first-child) .kv-v { flex: none; }
+.model-speeds .kv-row:first-child .kv-v { color: var(--fg-muted); font-family: inherit; }
+
 .spark-wrap {
   margin-top: 10px;
   display: flex;

@@ -2,13 +2,13 @@
 
 use super::view::{BarPayload, Priced, ViewReq};
 use super::{Clock, Engine};
-use crate::call::{CtxBreakdown, Tokens};
+use crate::call::{CtxBreakdown, CtxGroup, Tokens};
 use crate::config::{Config, OnlinePrices};
 use crate::miss::{MissInfo, MissSummary};
 use crate::pricing::Cost;
 use crate::usage::AccountInfo;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 const SERIES_LEN: usize = 40;
@@ -82,7 +82,7 @@ impl Engine {
         // Context
         let last = own.last().map(|p| p.call);
         let ctx_max = view.main.ctx_max;
-        let ctx_used = last.map(|c| c.ctx_used).unwrap_or(0);
+        let ctx_used = view.main.ctx_used.unwrap_or(0);
         let ctx_series: Vec<u64> = own.iter().rev().take(SERIES_LEN).rev().map(|p| p.call.ctx_used).collect();
         let deltas: Vec<i64> = ctx_series.windows(2).map(|w| w[1] as i64 - w[0] as i64).collect();
         let last_delta = deltas.last().copied().unwrap_or(0);
@@ -90,6 +90,24 @@ impl Engine {
         let avg_growth = if recent.is_empty() { 0 } else { recent.iter().sum::<i64>() / recent.len() as i64 };
         let ctx_left = ctx_max.saturating_sub(ctx_used);
         let turns_left = (avg_growth > 0 && ctx_max > 0).then(|| ctx_left as i64 / avg_growth);
+        let breakdown = last.and_then(|c| c.ctx_breakdown.clone()).map(|mut bd| {
+            if view.main.ctx_used != last.map(|c| c.ctx_used) {
+                let chat = view
+                    .main
+                    .ctx_breakdown
+                    .as_ref()
+                    .and_then(|groups| groups.iter().find(|g| g.kind == "chat"))
+                    .map(|g| g.tokens)
+                    .unwrap_or(0);
+                if let Some(g) = bd.groups.iter_mut().find(|g| g.kind == "chat") {
+                    g.tokens = chat;
+                } else {
+                    bd.groups.push(CtxGroup { kind: "chat".into(), tokens: chat, items: Vec::new() });
+                }
+                bd.total = view.main.ctx_used.unwrap_or(bd.total);
+            }
+            bd
+        });
 
         // Cache & 6-cause miss analysis
         let session_hit = tokens.cache_hit();
@@ -104,13 +122,30 @@ impl Engine {
         miss_summary.round_fields();
         let warm_left = last.map(|c| (c.at_ms + cfg.cache_ttl_sec as i64 * 1000 - now) / 1000).filter(|s| *s > 0);
 
-        // Speed
-        let (out_sum, stream_sum) = own
-            .iter()
-            .filter_map(|p| {
-                p.call.stream_ms.filter(|ms| *ms > 50.0).map(|ms| (p.call.tokens.output as f64, ms / 1000.0))
+        // Use the entire conversation, not just the recent turns sent to the panel.
+        let mut speeds = BTreeMap::<&str, SpeedTotals>::new();
+        for p in own.iter() {
+            let c = p.call;
+            let name = if c.model.display.is_empty() { &c.model.raw } else { &c.model.display };
+            // Keep the model visible even when none of its calls qualify.
+            let entry = speeds.entry(name).or_default();
+            if c.tokens.output >= MIN_CALL_OUTPUT
+                && let Some(ms) = c.stream_ms.filter(|ms| ms.is_finite() && *ms >= MIN_CALL_MS)
+            {
+                entry.output += c.tokens.output;
+                entry.ms += ms;
+                entry.samples += 1;
+            }
+        }
+        let mut total = SpeedTotals::default();
+        let by_model = speeds
+            .into_iter()
+            .map(|(model, s)| {
+                total.output += s.output;
+                total.ms += s.ms;
+                ModelSpeed { model: model.to_owned(), avg_tps: s.tps(), samples: s.samples }
             })
-            .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+            .collect();
         let ttfts: Vec<f64> = own.iter().filter_map(|p| p.call.ttft_ms).collect();
         let tps_series: Vec<f64> = own.iter().rev().take(SERIES_LEN).rev().filter_map(|p| p.call.tps()).collect();
 
@@ -190,13 +225,7 @@ impl Engine {
             account: self.account.clone(),
             recent,
             bar,
-            ctx: PanelCtx {
-                left: ctx_left,
-                delta: last_delta,
-                turns_left,
-                series: ctx_series,
-                breakdown: last.and_then(|c| c.ctx_breakdown.clone()),
-            },
+            ctx: PanelCtx { left: ctx_left, delta: last_delta, turns_left, series: ctx_series, breakdown },
             cache: PanelCache {
                 session_hit,
                 misses: miss_summary.count,
@@ -219,7 +248,12 @@ impl Engine {
                 today_tokens: req.today().tokens,
             },
             speed: PanelSpeed {
-                avg_tps: (stream_sum > 0.0).then(|| out_sum / stream_sum),
+                avg_tps: total.tps(),
+                by_model,
+                min_call_output: MIN_CALL_OUTPUT,
+                min_call_ms: MIN_CALL_MS,
+                min_total_output: MIN_TOTAL_OUTPUT,
+                min_total_sec: MIN_TOTAL_SEC,
                 avg_ttft_ms: (!ttfts.is_empty()).then(|| ttfts.iter().sum::<f64>() / ttfts.len() as f64),
                 series: tps_series,
                 wall_sec,
@@ -329,10 +363,43 @@ pub struct PanelTokens {
     pub today_tokens: u64,
 }
 
+const MIN_CALL_OUTPUT: u64 = 32;
+const MIN_CALL_MS: f64 = 100.0;
+const MIN_TOTAL_OUTPUT: u64 = 200;
+const MIN_TOTAL_SEC: f64 = 4.0;
+
+#[derive(Default)]
+struct SpeedTotals {
+    output: u64,
+    ms: f64,
+    samples: usize,
+}
+
+impl SpeedTotals {
+    // Same numerator as Call::tps, weighted by streaming time rather than request count.
+    fn tps(&self) -> Option<f64> {
+        let seconds = self.ms / 1000.0;
+        (self.output >= MIN_TOTAL_OUTPUT && seconds >= MIN_TOTAL_SEC).then(|| self.output as f64 / seconds)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelSpeed {
+    model: String,
+    avg_tps: Option<f64>,
+    samples: usize,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelSpeed {
     pub avg_tps: Option<f64>,
+    by_model: Vec<ModelSpeed>,
+    min_call_output: u64,
+    min_call_ms: f64,
+    min_total_output: u64,
+    min_total_sec: f64,
     pub avg_ttft_ms: Option<f64>,
     pub series: Vec<f64>,
     pub wall_sec: f64,
@@ -472,6 +539,36 @@ mod tests {
         if let Some(d) = diff("$", &expected, actual) {
             panic!("{name} snapshot differs at {d}");
         }
+    }
+
+    #[test]
+    fn model_speed_filters_short_calls_and_weights_by_stream_time() {
+        let (mut e, ids) = view_fixture();
+        let calls = &mut e.convs.get_mut(&ids.root).unwrap().calls;
+        calls.retain(|c| c.has_usage());
+        for (c, (output, ms)) in calls.iter_mut().zip([(32, 100.0), (168, 3900.0), (31, 5000.0), (200, 3999.0)]) {
+            c.call.tokens = Tokens { input: 1, output, ..Default::default() };
+            c.call.stream_ms = Some(ms);
+        }
+        let speed = e.panel(&ids.root, &view_config(), None, clock()).speed;
+        assert_eq!(speed.by_model.len(), 2);
+        assert_eq!(speed.by_model[0].samples, 2);
+        assert_eq!(speed.by_model[0].avg_tps, Some(50.0));
+        assert_eq!(speed.by_model[1].samples, 1);
+        assert_eq!(speed.by_model[1].avg_tps, None);
+        assert_eq!(speed.avg_tps, Some(400.0 / 7.999));
+
+        let calls = &mut e.convs.get_mut(&ids.root).unwrap().calls;
+        calls[0].call.stream_ms = Some(99.9);
+        calls[1].call.tokens.output = 199;
+        calls[1].call.stream_ms = Some(4000.0);
+        calls[3].call.stream_ms = None;
+        let speed = e.panel(&ids.root, &view_config(), None, clock()).speed;
+        assert_eq!(speed.by_model[0].samples, 1);
+        assert_eq!(speed.by_model[0].avg_tps, None);
+        assert_eq!(speed.by_model[1].samples, 0);
+        assert_eq!(speed.by_model[1].avg_tps, None);
+        assert_eq!(speed.avg_tps, None);
     }
 
     #[test]
