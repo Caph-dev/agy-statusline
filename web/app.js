@@ -116,10 +116,7 @@
   // ---------------------------------------------------------------- header controls & tabs
   function effectiveLang(p = last) {
     const c = activeConfig(p);
-    const raw = c.panel_lang || 'zh';
-    if (raw === 'en') return 'en';
-    if (raw === 'auto') return c.ui_zh ? 'zh' : 'en';
-    return 'zh';
+    return c.panel_lang === 'en' ? 'en' : 'zh';
   }
   const isEn = () => effectiveLang() === 'en';
   const tr = (zh, en) => (isEn() ? en : zh);
@@ -2127,7 +2124,6 @@
       dynamic_tab_title: $('cfg-tab-title').checked,
       toolbar_shortcut: $('cfg-toolbar-shortcut').checked,
       bar_segments: seg,
-      ui_zh: $('cfg-zh').checked,
       panel_lang: langActive ? langActive.dataset.lang : 'zh',
       relaunch_mode: rlActive ? rlActive.dataset.rl : 'never',
       quota_source: qsrcActive ? qsrcActive.dataset.qsrc : 'auto',
@@ -2162,8 +2158,6 @@
     const autoSub = $('auto-update-summary');
     if (autoSub) autoSub.textContent = autoUpdateSub(patch, updateStatus);
     panelSettings.querySelector('.chip-cloud')?.classList.toggle('off', !patch.bar_enabled);
-    const enBtn = $('btn-toggle-en');
-    if (enBtn) enBtn.disabled = !patch.ui_zh || !(liveStatus?.debug ?? true);
     scheduleSave(patch);
   }
 
@@ -2179,12 +2173,11 @@
     }
     const c = activeConfig(p);
     const sg = c.bar_segments || {};
-    const panelLang = c.panel_lang || 'zh';
+    const panelLang = c.panel_lang === 'en' ? 'en' : 'zh';
     const rlMode = c.relaunch_mode || 'never';
     const ctxVal = Number(c.context_limit_override) || 0;
     const isPresetCtx = CTX_PRESETS.some(([v]) => v === ctxVal);
     const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
-    const shortcutKey = isMac ? 'Ctrl+Option+E' : 'Ctrl+Alt+E';
     const showMacLauncher = liveStatus?.relaunch?.launcher ? !!liveStatus.relaunch.launcher.supported : isMac;
 
     const ctxControlHtml = isPresetCtx
@@ -2277,35 +2270,14 @@
       <div class="surface">
         <div class="item">
           <div class="item-info">
-            <div class="item-title">${tr('面板与状态栏提示语言', 'Panel & tooltip language')} ${tipBtn('lang')}</div>
+            <div class="item-title">${tr('面板与状态栏提示语言', 'Panel & tooltip language')}</div>
             <div class="item-sub">${tr('切换本面板与状态栏悬停提示的中英文', 'Language for this panel and statusline hover tooltips')}</div>
           </div>
           <div class="pill-seg">
-            ${[['zh', '中文'], ['en', 'English'], ['auto', tr('跟随汉化', 'Follow UI')]].map(([v, label]) =>
+            ${[['zh', '中文'], ['en', 'English']].map(([v, label]) =>
               `<button type="button" data-lang="${v}" class="${panelLang === v ? 'on' : ''}">${label}</button>`
             ).join('')}
           </div>
-        </div>
-        ${openTip === 'lang' ? `<div class="tip-drawer">${tr('选择「跟随汉化」时，开启 Antigravity 中文界面则显示中文，关闭则自动切换为英文。', 'When set to "Follow UI", shows Chinese while Antigravity Chinese UI is enabled and English otherwise.')}</div>` : ''}
-
-        <div class="item">
-          <div class="item-info">
-            <div class="item-title">${tr('中文界面（含 Swarm）', 'Antigravity Chinese UI (incl. Swarm)')} ${tipBtn('zh')}</div>
-            <div class="item-sub">${tr('即时生效，不动对话内容与代码', 'Applies instantly without touching messages or code')}</div>
-          </div>
-          <label class="m3-sw">
-            <input id="cfg-zh" type="checkbox" ${c.ui_zh ? 'checked' : ''} />
-            <span></span>
-          </label>
-        </div>
-        ${openTip === 'zh' ? `<div class="tip-drawer">${tr('将 Antigravity 主界面与 Swarm 面板文案实时译为中文，词典基于 agy-zh-pack 并在本仓库持续维护。打开或关闭均立刻生效，无需刷新窗口。', 'Translates Antigravity UI and Swarm panes into Simplified Chinese in real time using the built-in dictionary (based on agy-zh-pack and maintained in this repo). Takes effect immediately without reload.')}</div>` : ''}
-
-        <div class="item">
-          <div class="item-info">
-            <div class="item-title">${tr('临时切回英文', 'Temporarily pause Chinese UI')}</div>
-            <div class="item-sub">${tr(`快捷键 ${shortcutKey}，不改配置、刷新恢复中文`, `Shortcut ${shortcutKey}; keeps config, restores on reload`)}</div>
-          </div>
-          <button id="btn-toggle-en" type="button" class="pill-btn" ${c.ui_zh ? '' : 'disabled'}>${liveStatus?.zhPaused ? tr('切回中文', 'Resume ZH') : tr('临时英文', 'Pause ZH')}</button>
         </div>
 
         <div class="item">
@@ -2373,7 +2345,7 @@
 
         <div class="item">
           <div class="item-info">
-            <div class="item-title">${tr('在线同步词典与价格表', 'Sync dictionary & prices online')}</div>
+            <div class="item-title">${tr('在线同步价格表', 'Sync model prices online')}</div>
             <div class="item-sub" id="data-sync-summary">${tr('加载同步状态中…', 'Loading sync status…')}</div>
           </div>
           <div class="btn-group">
@@ -2471,17 +2443,6 @@
     $('cfg-ttl').addEventListener('change', onSettingsChange);
     $('cfg-costly').addEventListener('change', onSettingsChange);
     $('btn-restart').addEventListener('click', onRestart);
-    $('btn-toggle-en')?.addEventListener('click', async () => {
-      const btn = $('btn-toggle-en');
-      if (!btn || btn.disabled) return;
-      btn.disabled = true;
-      try {
-        const res = await postJson('/api/i18n/toggle-english', {});
-        const j = await res.json().catch(() => ({}));
-        if (liveStatus) liveStatus.zhPaused = !!j.paused;
-      } catch (e) {}
-      await updateLiveStatus();
-    });
     $('btn-sync-data')?.addEventListener('click', onSyncDataClick);
 
     renderHealthBanner();
@@ -2586,11 +2547,8 @@
     const title = !j
       ? tr('检测连接状态中…', 'Checking connection…')
       : debugOk
-        ? tr(
-            `调试端口已连接${j.zhPaused ? '（当前临时英文）' : ''}`,
-            `Debug port connected${j.zhPaused ? ' (ZH paused)' : ''}`
-          )
-        : tr('未连上调试端口：状态栏和中文界面需要调试模式启动', 'Debug port not connected: statusline & Chinese UI require debug launch');
+        ? tr('调试端口已连接', 'Debug port connected')
+        : tr('未连上调试端口：输入框状态栏需要调试模式启动', 'Debug port not connected: in-page statusline requires debug launch');
     let sub = tr('加载版本信息中…', 'Loading version info…');
     if (s) {
       sub = s.available
@@ -2609,7 +2567,6 @@
     if (diagOpen) {
       const rawFlag = j?.relaunch?.lastFlag || '';
       const flag = (rawFlag && (!j?.debug || rawFlag === 'flag')) ? ` · ${tr('进程校验', 'Flag')}: ${esc(rawFlag)}` : '';
-      const swarm = j?.swarmFrames ? ` · ${tr('Swarm 面板', 'Swarm frames')}: ${j.swarmFrames}` : '';
       const panes = j?.panes?.length ? `<div>showing: ${j.panes.map((x) => esc(String(x).slice(0, 8))).join(', ')}</div>` : '';
       diagHtml = `
         <div class="diag-card">
@@ -2617,7 +2574,7 @@
             <span>${tr('连接诊断信息', 'Connection Diagnostics')}</span>
             <button type="button" class="pill-btn sm err" id="btn-diag-restart" ${restartPending ? 'disabled' : ''}>${restartPending ? tr('重启中…', 'Restarting…') : tr('以调试模式重启', 'Restart in debug mode')}</button>
           </div>
-          <div>CDP: ${esc(j?.cdp || '—')}${swarm}${flag}</div>
+          <div>CDP: ${esc(j?.cdp || '—')}${flag}</div>
           <div>language_server: ${esc(j?.ls || '—')}</div>
           ${panes}
         </div>`;
@@ -2764,10 +2721,10 @@
 
     dSum.textContent = ds.synced_at
       ? tr(
-          `词典 ${ds.dict_entries} 条 · 规则 ${ds.rule_entries} 条 · ${ds.prices_models || 0} 模型 · ${fmtAgo(ds.synced_at)}同步`,
-          `${ds.dict_entries} dict · ${ds.rule_entries} rules · ${ds.prices_models || 0} models · synced ${fmtAgo(ds.synced_at)}`
+          `${ds.prices_models || 0} 模型 · 价格表 ${ds.prices_updated || '—'} · ${fmtAgo(ds.synced_at)}同步`,
+          `${ds.prices_models || 0} models · prices ${ds.prices_updated || '—'} · synced ${fmtAgo(ds.synced_at)}`
         )
-      : tr('尚未在线同步（当前使用内置词典与价格表）', 'Not synced online yet (using bundled dictionary & prices)');
+      : tr('尚未在线同步（当前使用内置价格表）', 'Not synced online yet (using bundled prices)');
     if (dBtn) {
       dBtn.disabled = !!s.syncingData;
       dBtn.textContent = s.syncingData ? tr('同步中…', 'Syncing…') : tr('同步', 'Sync');
@@ -2776,7 +2733,7 @@
     if (ds.error) dNotes.push(`<div class="err">${tr('同步失败：', 'Sync failed: ')}${esc(ds.error)}</div>`);
     if (ds.synced_at) {
       const mdNote = ds.models_dev_added > 0 ? ` · +${ds.models_dev_added} models.dev` : '';
-      dNotes.push(`<div>${esc(ds.source_host)} @ ${esc(ds.commit)} · ${tr('价格表', 'Prices')} ${esc(ds.prices_updated || '—')}${mdNote}</div>`);
+      dNotes.push(`<div>${esc(ds.source_host)} @ ${esc(ds.commit)}${mdNote}</div>`);
     }
     dDet.innerHTML = dNotes.join('');
     dDet.classList.toggle('hidden', dNotes.length === 0);
@@ -2907,19 +2864,13 @@
   }
 
   async function updateLiveStatus() {
-    const enBtn = $('btn-toggle-en');
     const wrap = $('health-banner-wrap');
-    if (!enBtn && !wrap) return;
+    if (!wrap) return;
     try {
       const res = await fetch('/api/live-status', { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const j = await res.json();
       liveStatus = j;
-      if (enBtn) {
-        const zhOn = $('cfg-zh') ? $('cfg-zh').checked : !!j.uiZh;
-        enBtn.disabled = !zhOn || !j.debug;
-        enBtn.textContent = j.zhPaused ? tr('切回中文', 'Resume ZH') : tr('临时英文', 'Pause ZH');
-      }
       renderHealthBanner();
       renderMacLauncher();
     } catch (e) {

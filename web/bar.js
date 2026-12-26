@@ -10,7 +10,7 @@
 
   // Antigravity 2.38+ SSH remote windows expose `window.sshRemote.kind === 'ssh'` and talk
   // to a remote language_server; skip mounting the local statusline and reporting remote
-  // cascade IDs back to the local sidecar (i18n translation still runs normally).
+  // cascade IDs back to the local sidecar.
   if (window.sshRemote && window.sshRemote.kind === 'ssh') {
     window.__agyBar = {
       panes() { return { panes: [], hasData: true, remote: true }; },

@@ -1,6 +1,6 @@
 //! Plugin self-update (GitHub Releases + SHA256SUMS verification) and optional online sync
-//! of this repository's dictionary, rules, and model price table (with `models.dev` fallback
-//! for newly released models not yet in `data/prices.json`).
+//! of this repository's model price table (with `models.dev` fallback for newly released
+//! models not yet in `data/prices.json`).
 //!
 //! Safety guarantees:
 //! - Release archives are verified against the release's `SHA256SUMS` before extraction.
@@ -14,11 +14,9 @@
 
 use crate::config::{Config, OnlineModelPrice, OnlinePrices, OnlineRate, load_config, write_atomic};
 use crate::live::{SharedRef, now_ms, wake};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -34,8 +32,6 @@ const MAX_MODELS_DEV_BYTES: u64 = 24 * 1024 * 1024;
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
-const MIN_DICT_ENTRIES: usize = 2400;
-const MIN_RULE_ENTRIES: usize = 45;
 
 // Automatic plugin updates (off by default; `config.auto_update`), following `agy-zh-pack` v2.0.35:
 // a release is installed automatically only once it has been out for a day, so a bad release can
@@ -61,9 +57,6 @@ const DATA_MIRRORS: &[&str] = &[
     "https://gcore.jsdelivr.net/gh/Caph-dev/agy-statusline@main/",
     "https://raw.githubusercontent.com/Caph-dev/agy-statusline/main/",
 ];
-
-const BUNDLED_DICT: &str = include_str!("../i18n/zh-CN.json");
-const BUNDLED_RULES: &str = include_str!("../i18n/zh-CN.rules.json");
 
 // ---------------------------------------------------------------- persisted status
 
@@ -106,17 +99,14 @@ struct AutoAttempt {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DataSyncState {
     pub synced_at: i64,
     pub source_host: String,
     pub commit: String,
-    pub dict_entries: usize,
-    pub rule_entries: usize,
     pub prices_updated: String,
     pub prices_models: usize,
-    #[serde(default)]
     pub models_dev_added: usize,
-    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -978,7 +968,7 @@ fn do_install_release(plugin_data: &Path, root: &Path, rel: &ReleaseInfo) -> Res
     result
 }
 
-// ---------------------------------------------------------------- online dict & prices sync
+// ---------------------------------------------------------------- online prices sync
 
 fn at_ref(base: &str, sha: &str) -> String {
     if let Some(p) = base.strip_suffix("@main/") {
@@ -996,26 +986,6 @@ fn host_of(url: &str) -> String {
         .and_then(|s| s.split('/').next())
         .unwrap_or(url)
         .to_string()
-}
-
-fn validate_dict(text: &str) -> Result<BTreeMap<String, String>, String> {
-    let map: BTreeMap<String, String> = serde_json::from_str(text).map_err(|e| format!("bad dict JSON: {e}"))?;
-    if map.len() < MIN_DICT_ENTRIES {
-        return Err(format!("词典条数异常（仅 {} 条）", map.len()));
-    }
-    Ok(map)
-}
-
-fn validate_rules(text: &str) -> Result<Vec<(String, String)>, String> {
-    let raw: Vec<(String, String)> = serde_json::from_str(text).map_err(|e| format!("bad rules JSON: {e}"))?;
-    if raw.len() < MIN_RULE_ENTRIES {
-        return Err(format!("规则条数异常（仅 {} 条）", raw.len()));
-    }
-    let valid: Vec<(String, String)> = raw.into_iter().filter(|(pat, _)| Regex::new(pat).is_ok()).collect();
-    if valid.len() < MIN_RULE_ENTRIES {
-        return Err("有效正则规则过少".into());
-    }
-    Ok(valid)
 }
 
 fn validate_prices(text: &str) -> Result<OnlinePrices, String> {
@@ -1038,38 +1008,13 @@ fn validate_prices(text: &str) -> Result<OnlinePrices, String> {
     Ok(p)
 }
 
-fn merge_dict_with_bundled(remote: &BTreeMap<String, String>) -> Result<String, String> {
-    let mut base: BTreeMap<String, String> =
-        serde_json::from_str(BUNDLED_DICT).map_err(|e| format!("bundled dict: {e}"))?;
-    for (k, v) in remote {
-        base.insert(k.clone(), v.clone());
-    }
-    serde_json::to_string(&base).map_err(|e| e.to_string())
-}
-
-fn merge_rules_with_bundled(remote: &[(String, String)]) -> Result<String, String> {
-    let bundled: Vec<(String, String)> =
-        serde_json::from_str(BUNDLED_RULES).map_err(|e| format!("bundled rules: {e}"))?;
-    let mut merged: Vec<(String, String)> = remote.to_vec();
-    let seen: std::collections::HashSet<&str> = remote.iter().map(|(p, _)| p.as_str()).collect();
-    for pair in bundled {
-        if !seen.contains(pair.0.as_str()) {
-            merged.push(pair);
-        }
-    }
-    serde_json::to_string(&merged).map_err(|e| e.to_string())
-}
-
-/// Applies cached remote dict/rules/prices (or clears them when `online_data_sync` is disabled).
+/// Applies cached remote prices (or clears them when `online_data_sync` is disabled).
 pub fn apply_remote_cache_to_shared(plugin_data: &Path, shared: &SharedRef, enabled: bool) {
     if !enabled {
         if let Ok(mut s) = shared.0.lock() {
-            let changed = s.i18n_dict.is_some() || s.i18n_rules.is_some() || s.online_prices.is_some();
-            s.i18n_dict = None;
-            s.i18n_rules = None;
+            let changed = s.online_prices.is_some();
             s.online_prices = None;
             if changed {
-                s.i18n_rev += 1;
                 s.wake = true;
             }
         }
@@ -1079,23 +1024,9 @@ pub fn apply_remote_cache_to_shared(plugin_data: &Path, shared: &SharedRef, enab
 
     let remote_dir = plugin_data.join("remote");
     let prices = fs::read_to_string(remote_dir.join("prices.json")).ok().and_then(|t| validate_prices(&t).ok());
-    let dict_json = fs::read_to_string(remote_dir.join("zh-CN.json"))
-        .ok()
-        .and_then(|t| validate_dict(&t).ok())
-        .and_then(|m| merge_dict_with_bundled(&m).ok());
-    let rules_json = fs::read_to_string(remote_dir.join("zh-CN.rules.json"))
-        .ok()
-        .and_then(|t| validate_rules(&t).ok())
-        .and_then(|r| merge_rules_with_bundled(&r).ok());
 
     if let Ok(mut s) = shared.0.lock() {
-        let i18n_changed = s.i18n_dict != dict_json || s.i18n_rules != rules_json;
         s.online_prices = prices;
-        s.i18n_dict = dict_json;
-        s.i18n_rules = rules_json;
-        if i18n_changed {
-            s.i18n_rev += 1;
-        }
         s.wake = true;
     }
     shared.1.notify_all();
@@ -1206,9 +1137,9 @@ fn merge_models_dev(prices: &mut OnlinePrices, raw_json: &str) -> Result<usize, 
     Ok(added)
 }
 
-/// Fetches latest `zh-CN.json`, `zh-CN.rules.json`, and `data/prices.json` from this repository
-/// pinned to the latest `main` commit SHA (avoiding stale CDN mirrors), then supplements unknown
-/// newly released models from `models.dev/api.json` on a best-effort basis.
+/// Fetches latest `data/prices.json` from this repository pinned to the latest `main` commit
+/// SHA (avoiding stale CDN mirrors), then supplements unknown newly released models from
+/// `models.dev/api.json` on a best-effort basis.
 pub fn sync_remote_data(plugin_data: &Path, shared: &SharedRef) -> Result<DataSyncState, String> {
     {
         let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
@@ -1270,12 +1201,8 @@ pub fn sync_remote_data(plugin_data: &Path, shared: &SharedRef) -> Result<DataSy
         }
 
         let (mirror_base, file_base) = chosen.ok_or("所有在线镜像均无法连接")?;
-        let dict_text = fetch_text(&agent, &format!("{file_base}i18n/zh-CN.json"))?;
-        let rules_text = fetch_text(&agent, &format!("{file_base}i18n/zh-CN.rules.json"))?;
         let prices_text = fetch_text(&agent, &format!("{file_base}data/prices.json"))?;
 
-        let dict_map = validate_dict(&dict_text)?;
-        let rules_vec = validate_rules(&rules_text)?;
         let mut prices = validate_prices(&prices_text)?;
 
         // Best-effort fallback: supplement newly released models from models.dev without ever
@@ -1296,16 +1223,15 @@ pub fn sync_remote_data(plugin_data: &Path, shared: &SharedRef) -> Result<DataSy
         };
 
         let remote_dir = plugin_data.join("remote");
-        write_atomic(&remote_dir.join("zh-CN.json"), &dict_text).map_err(|e| e.to_string())?;
-        write_atomic(&remote_dir.join("zh-CN.rules.json"), &rules_text).map_err(|e| e.to_string())?;
         write_atomic(&remote_dir.join("prices.json"), &saved_prices_text).map_err(|e| e.to_string())?;
+        // Remove obsolete local i18n caches left over from older versions.
+        let _ = fs::remove_file(remote_dir.join("zh-CN.json"));
+        let _ = fs::remove_file(remote_dir.join("zh-CN.rules.json"));
 
         let state = DataSyncState {
             synced_at: now_ms(),
             source_host: host_of(mirror_base),
             commit: commit_sha.map(|s| s[..7].to_string()).unwrap_or_else(|| "main".into()),
-            dict_entries: dict_map.len(),
-            rule_entries: rules_vec.len(),
             prices_updated: prices.updated,
             prices_models: prices.models.len(),
             models_dev_added,
@@ -1553,30 +1479,22 @@ mod tests {
     }
 
     #[test]
-    fn bundled_i18n_dict_and_rules_are_valid() {
-        let dict = validate_dict(BUNDLED_DICT).expect("bundled dict should be valid");
-        assert!(dict.len() >= MIN_DICT_ENTRIES);
-        let raw_rules: Vec<(String, String)> = serde_json::from_str(BUNDLED_RULES).expect("bundled rules JSON");
-        let valid_rules = validate_rules(BUNDLED_RULES).expect("bundled rules valid");
-        assert_eq!(valid_rules.len(), raw_rules.len(), "every bundled regex rule should compile");
-    }
-
-    #[test]
-    fn merge_rules_preserves_bundled_and_prefers_remote() {
-        let remote = vec![
-            ("^Remote only (\\d+)$".to_string(), "远程 $1".to_string()),
-            ("^(\\d+) cookies?$".to_string(), "远程覆盖 $1".to_string()),
-        ];
-        let merged_json = merge_rules_with_bundled(&remote).expect("merge rules");
-        let merged: Vec<(String, String)> = serde_json::from_str(&merged_json).expect("parse merged");
-        assert_eq!(merged[0], remote[0]);
-        assert_eq!(merged[1], remote[1]);
-        assert!(merged.len() > remote.len(), "bundled rules missing from remote should be preserved");
-        assert_eq!(
-            merged.iter().filter(|(p, _)| p == "^(\\d+) cookies?$").count(),
-            1,
-            "duplicate patterns should not be repeated"
-        );
+    fn legacy_data_sync_state_with_dict_counts_still_parses() {
+        let raw = r#"{
+            "synced_at": 1700000000000,
+            "source_host": "cdn.jsdelivr.net",
+            "commit": "3bb6bb3",
+            "dict_entries": 4149,
+            "rule_entries": 166,
+            "prices_updated": "2026-12-19",
+            "prices_models": 19,
+            "models_dev_added": 2
+        }"#;
+        let ds: DataSyncState = serde_json::from_str(raw).expect("legacy sync-state.json should deserialize");
+        assert_eq!(ds.synced_at, 1700000000000);
+        assert_eq!(ds.prices_updated, "2026-12-19");
+        assert_eq!(ds.prices_models, 19);
+        assert_eq!(ds.models_dev_added, 2);
     }
 
     fn release(published_at: &str, checked_at: i64) -> ReleaseInfo {

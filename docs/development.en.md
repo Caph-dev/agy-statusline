@@ -13,10 +13,10 @@ See [architecture.html](architecture.html) for the design comparison and data fl
 | **Sidecar Entry & HTTP** | `src/main.rs`, `src/server.rs`, `src/live/panel.rs` | Managed by `sidecars/statusline/sidecar.json`: runs the live engine, CDP injector, local HTTP side pane server (mutation routes and `GET /api/checkpoint` require UI token auth), relaunch watcher, and updater |
 | **Live Telemetry Engine** | `src/live.rs`, `src/ls.rs`, `src/git.rs`, `src/transcript.rs` | Queries read-only `language_server` APIs incrementally, reads transcripts/annotations & on-demand `transcript_full.jsonl` checkpoints, polls workspace Git status |
 | **Usage, Quota & Miss Analysis** | `src/usage.rs`, `src/quota.rs`, `src/cli_usage.rs`, `src/miss.rs` | Persists 400-day usage aggregates (`usage-history.json`), 8-day weekly quota samples (`quota-samples.json`), and CLI day index (`cli-index.json`); runs read-only SQLite backfill across Desktop and `agy CLI` DBs, per-day call/conversation drill-downs, 6-cause cache-miss analysis, and weekly quota period/early-reset (`↺`) state tracking |
-| **CDP Renderer & i18n** | `src/cdp.rs`, `web/bar.js` | Watches `DevToolsActivePort` every 3s, injects stateless `bar.js` and `i18n/translator.js` (v15) into main and Swarm frames; syncs temporary English toggles, restores English immediately on disable, and auto-reloads stuck `"plugin unavailable"` side panels |
+| **CDP Renderer** | `src/cdp.rs`, `web/bar.js`, `web/season.js` | Watches `DevToolsActivePort` every 3s, injects stateless `bar.js` and optional `season.js` into main windows, and auto-reloads stuck `"plugin unavailable"` side panels |
 | **Cross-Platform Relaunch** | `src/relaunch.rs` | Detached macOS (`nohup`) and Windows (two-stage PowerShell escaping the Job Object) debug-port relaunch with main-process flag verification, plus optional macOS Dock launcher creation & LaunchServices unregistration |
 | **One-Line Installers** | `install.sh`, `install.ps1` | Fetches latest GitHub Release, verifies `SHA256SUMS`, installs/uninstalls safely (protects `.git` & symlinks, clears macOS quarantine & optionally manages launcher, handles live Windows `.exe` replacement) |
-| **Updater & Data Sync** | `src/updater.rs` | Auto-detects env and OS proxy settings; verifies `SHA256SUMS` for GitHub Releases self-updates (with backup/rollback and `.git` dev-repo protection), and syncs this repo's dictionary/prices pinned to commit SHA (with `models.dev` fallback for new models) |
+| **Updater & Data Sync** | `src/updater.rs` | Auto-detects env and OS proxy settings; verifies `SHA256SUMS` for GitHub Releases self-updates (with backup/rollback and `.git` dev-repo protection), and syncs this repo's prices pinned to commit SHA (with `models.dev` fallback for new models) |
 | **Lifecycle Hook** | `src/hook.rs`, `hooks.json` | Fire-and-forget local UDP ping (≤10ms) to wake the sidecar right after session/tool events |
 | **Side Pane UI** | `web/index.html`, `web/app.js`, `web/styles.css` | Binary-embedded 5-tab frontend (`Overview`, `Turns`, `Usage`, `Theme`, `Settings`) |
 
@@ -43,7 +43,7 @@ Antigravity passes `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` to the 
 - `usage-history.json` / `quota-samples.json` / `cli-index.json`: 400-day daily usage (with ended cycles & reset events), 8-day weekly quota samples, and CLI DB day index
 - `relaunch-state.json` / `relaunch.log`: relaunch guard state and detached script logs
 - `release-cache.json` / `update-state.json` / `backup/`: release metadata, install status, rollback backups
-- `remote/`: cached `zh-CN.json`, `zh-CN.rules.json`, `prices.json`, and sync metadata
+- `remote/`: cached `prices.json` and sync metadata
 
 ---
 
@@ -77,8 +77,8 @@ AGY_DEVTOOLS_PORT_FILE=/path/to/DevToolsActivePort cargo run -- sidecar --port 4
 
 ```bash
 cargo fmt --check
-for f in web/*.js i18n/translator.js; do node --check "$f"; done
-for f in plugin.json hooks.json sidecars/*/sidecar.json i18n/*.json; do python3 -m json.tool "$f" > /dev/null; done
+for f in web/*.js; do node --check "$f"; done
+for f in plugin.json hooks.json sidecars/*/sidecar.json data/*.json; do python3 -m json.tool "$f" > /dev/null; done
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```

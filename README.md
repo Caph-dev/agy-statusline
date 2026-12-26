@@ -6,7 +6,7 @@
 
 **Google Antigravity 2.x 桌面端的原生 Rust 状态栏与用量遥测插件（macOS / Windows）**
 
-输入框上方实时状态栏 · 侧边栏用量看板与调用明细 · 8 套明暗主题 · 可选中文界面 · 一键校验自更新
+输入框上方实时状态栏 · 侧边栏用量看板与调用明细 · 8 套明暗主题 · 面板中英文切换 · 一键校验自更新
 
 [![Release](https://img.shields.io/github/v/release/Caph-dev/agy-statusline?label=Release)](https://github.com/Caph-dev/agy-statusline/releases/latest)
 [![License](https://img.shields.io/github/license/Caph-dev/agy-statusline)](LICENSE)
@@ -31,8 +31,7 @@
 - **五标签页右侧面板（`AUX_PANE`）**：顶部常驻实时状态栏预览，下方提供 **Overview / Turns / Usage / Theme / Settings** 完整视图，支持点击上下文压缩节点查看完整压缩摘要。
 - **每日用量看板与历史补算**：7 / 30 / 全部（最长 400 天，>62 天自动按周合并）按模型堆叠柱状图、同步合并桌面端与 `agy CLI` 用量、6 类缓存未命中归因统计、单日「按次调用 / 按对话」下钻（支持来源/模型/未命中筛选与分页），以及按账号隔离的每周额度分段净变化、提早重置标记（`↺`）、按周期起点精算容量（`cap ≈`）与过往周期记录。
 - **分层外观定制**：8 套明暗双版配色（`Theme` 页每张卡片均为当前对话的实时预览）、3 种外形、4 种额度进度条、紧凑/完整信息密度与 4 种内联图标样式（不依赖外部图标字体）。
-- **可选中文界面**：集成 [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack) 词典与翻译器 v15，支持主窗口与 Swarm 面板同步翻译；打开与关闭均**立刻生效**（关闭即时还原英文，无需刷新窗口），支持 `Ctrl+Option+E`（macOS）/ `Ctrl+Alt+E`（Windows）临时切回英文，报错信息悬停显示英文原文。
-- **跨平台重启与更新中心**：支持 macOS / Windows 调试模式重启与防误重启进程校验；内置 GitHub Releases 一键 `SHA256SUMS` 校验自更新（可选发布满 1 天后自动更新），以及可选的词典与官方价格表在线同步。
+- **跨平台重启与更新中心**：支持 macOS / Windows 调试模式重启与防误重启进程校验；内置 GitHub Releases 一键 `SHA256SUMS` 校验自更新（可选发布满 1 天后自动更新），以及可选的官方价格表在线同步。
 
 ---
 
@@ -84,9 +83,9 @@
 
 ---
 
-## 启用输入框状态栏与中文界面
+## 启用输入框状态栏
 
-Antigravity 2.33.0 起，需要带 `--remote-debugging-port=0` 启动参数才能向主窗口注入状态栏和中文界面（不带参数时，右侧面板照常工作）。
+Antigravity 2.33.0 起，需要带 `--remote-debugging-port=0` 启动参数才能向主窗口注入输入框状态栏（不带参数时，右侧面板照常工作）。
 
 - **推荐方式**：打开右侧面板 `Settings`，点击 **「以调试模式重启 Antigravity」**（二次确认，支持 macOS 与 Windows），插件会自动退出并带参数重新拉起。
 - **macOS 可选启动器**：可在 `install.sh` 安装时或 `Settings → 语言与调试启动 → macOS 调试启动器` 一键创建 `~/Applications/Antigravity (Statusline).app`（纯 shell 包装应用，复制原图标、不修改 `Antigravity.app` 本体与签名）。拖到程序坞代替原图标后，冷启动即直接携带调试参数生效；移除时会自动从 LaunchServices 注销。
@@ -128,7 +127,7 @@ Antigravity 2.33.0 起，需要带 `--remote-debugging-port=0` 启动参数才�
 | **Turns** | 按倒序展示当前对话每次模型调用的时间、上下文大小、命中率与缓存未命中原因标签、高价高亮、输出量、费用、速度、操作摘要，以及可点击查看完整正文的压缩节点 |
 | **Usage** | 今日 4 格 KPI（合并桌面端与 `agy CLI`，含缓存未命中浪费估算）、7/30/全部（最长 400 天，>62 天按周合并）堆叠柱状图、每日汇总表、**单日明细下钻**（「按次调用 / 按对话」切换 + 来源/模型/未命中筛选与分页），以及按账号隔离的每周额度分段净变化、提早重置（`↺`）、周期容量（`cap ≈`）与过往周期记录；首次运行自动只读补算历史数据 |
 | **Theme** | 8 套明暗双版配色画廊（Cometix / Catppuccin / Tokyo Night / Rosé Pine / Gruvbox / Nord / Dracula / Mono，每张卡片实时渲染当前对话），以及外形（`plain` / `pill` / `powerline`）、额度进度条（`thin` / `cells` / `ring` / `none`）、信息密度（`compact` / `full`）与图标样式（`solid` / `outline` / `unicode` / `off`） |
-| **Settings** | 状态栏总开关与 12 个分段开关、中文界面开关与临时切回英文（`Ctrl+Option+E` / `Ctrl+Alt+E`）、高价调用提醒阈值、无调试端口启动策略与重启按钮、**更新中心**（插件自更新与可选的自动更新 + 词典/价格表在线同步）、额度来源与额度数字切换以及计算口径配置 |
+| **Settings** | 状态栏总开关与 12 个分段开关、面板与提示中英文切换、高价调用提醒阈值、无调试端口启动策略与重启按钮、**更新中心**（插件自更新与可选的自动更新 + 价格表在线同步）、额度来源与额度数字切换以及计算口径配置 |
 
 ---
 
@@ -138,7 +137,7 @@ Antigravity 2.33.0 起，需要带 `--remote-debugging-port=0` 启动参数才�
 - **本地隐私与数据安全**：仅在 `plugin_data/agy-statusline/` 写入配置、数值汇总、CLI 索引与额度采样，不持久化对话正文或完整邮箱（账号仅存打码邮箱与哈希键）；压缩摘要按需只读本机 `transcript_full.jsonl` 并受面板令牌校验保护；所有落盘文件采用原子写入并在解析失败时自动备份为 `.bad-*`，避免历史数据被意外覆盖。
 - **联网行为**：默认仅两类只读下载（均可在 `Settings → 更新中心` 关闭，自动适配环境变量与 macOS/Windows 系统代理）：
   1. 检查/下载本仓库 GitHub Releases 安装包与 `SHA256SUMS`（默认仅在手动点击更新后安装；打开「自动更新插件」后，新版本发布满 1 天自动安装；开发仓库含 `.git` 时禁止覆盖）；
-  2. 按最新 commit SHA 从本仓库 `Caph-dev/agy-statusline`（jsDelivr 多镜像 + GitHub raw 回退）同步自维护词典、规则与 `data/prices.json` 价格表，并按需以 `models.dev/api.json` 作为未知新模型的兜底补充源。
+  2. 按最新 commit SHA 从本仓库 `Caph-dev/agy-statusline`（jsDelivr 多镜像 + GitHub raw 回退）同步自维护 `data/prices.json` 价格表，并按需以 `models.dev/api.json` 作为未知新模型的兜底补充源。
 
 ---
 
@@ -152,6 +151,6 @@ Antigravity 2.33.0 起，需要带 `--remote-debugging-port=0` 启动参数才�
 
 ## 致谢与许可
 
-- 状态栏视觉设计、配色思路与中文词典/翻译器来自或参考 [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack) 与 [CCometixLine](https://github.com/Haleclipse/CCometixLine)。
+- 状态栏视觉设计与配色思路参考 [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack) 与 [CCometixLine](https://github.com/Haleclipse/CCometixLine)。
 - 配色色值取自 Catppuccin、Tokyo Night、Rosé Pine、Gruvbox、Nord 与 Dracula 公开规范。
-- 本项目采用 **MIT** 许可，见 [LICENSE](LICENSE)。`i18n/` 下的词典与翻译脚本沿用 agy-zh-pack 的 MIT 许可（[i18n/LICENSE](i18n/LICENSE)）。`web/preload.js` 为 Antigravity 自带的 sidecar 桥接脚本，不在本项目许可范围内。
+- 本项目采用 **MIT** 许可，见 [LICENSE](LICENSE)。`web/preload.js` 为 Antigravity 自带的 sidecar 桥接脚本，不在本项目许可范围内。

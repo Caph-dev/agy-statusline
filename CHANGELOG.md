@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [v0.5.14] - 2026-12-26
+
+### 变更与移除 (Changed & Removed)
+- **移除内置 Antigravity 客户端汉化注入**：Antigravity 官方现已原生支持中文界面。本插件移除内置 `i18n/` 词典与翻译脚本、主窗口与 Swarm 面板 iframe 的 CDP 翻译注入、`/api/i18n/toggle-english` 接口，以及设置页中的「中文界面（含 Swarm）」开关与「临时切回英文」快捷键按钮，避免与官方中文叠加导致 DOM 监听开销或术语割裂（保留 `data-agy-no-i18n` 标记以兼容外部独立汉化插件）。
+- **精简面板语言设置为「中文 / English」两档**：移除依赖客户端汉化开关的「跟随汉化（`auto`）」选项；旧版 `config.toml` 中残留的 `ui_zh` 字段及 `panel_lang = "auto"` 仍保持向后兼容加载（静默忽略 / 平滑回退为中文）。
+- **在线数据同步精简为纯价格表同步**：设置页与后台同步流程不再拉取或维护词典与正则规则，仅同步本仓库 `data/prices.json`（及 `models.dev` 兜底），同步时自动清理 `remote/` 目录下旧版残留的 `zh-CN.json` 与 `zh-CN.rules.json`，同时兼容旧版 `sync-state.json`。
+- **同步精简文案与 CI 检查**：更新重启提示弹窗、健康横幅、安装脚本、文档及 GitHub Actions 校验规则。
+
 ## [v0.5.13] - 2026-12-20
 
 ### 新增 (Added)
@@ -216,7 +224,8 @@
 - 统一由实时引擎驱动右侧辅助面板，移除旧版 transcript 桥接代码。
 - 修复 Antigravity 重启后查找未加载对话、按模型列表匹配首页额度组、跟随系统明暗主题、`language_server` 断开后自动退出以及面板轮询同步等问题。
 
-[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.13...HEAD
+[Unreleased]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.14...HEAD
+[v0.5.14]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.13...v0.5.14
 [v0.5.13]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.12...v0.5.13
 [v0.5.12]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.11...v0.5.12
 [v0.5.11]: https://github.com/Caph-dev/agy-statusline/compare/v0.5.10...v0.5.11

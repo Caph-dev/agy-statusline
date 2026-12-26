@@ -446,7 +446,7 @@ impl PromptState {
 
         // 4. Distilled 2-line body
         cmds.push(PaintCmd::DrawText {
-            text: "本次未开启调试端口，状态栏和中文界面暂无法加载。",
+            text: "本次未开启调试端口，输入框状态栏暂无法加载。",
             rect: Rect::new(24.0, 94.0, 384.0, 23.0),
             size: 14.0,
             weight: FontWeight::Regular,
@@ -565,7 +565,7 @@ impl PromptState {
 
 /// What screen readers announce for the dialog: its text and its keys (the controls are drawn,
 /// not native).
-pub const ACCESSIBLE_TEXT: &str = "需要重启 Antigravity：本次未开启调试端口，状态栏和中文界面暂无法加载。\
+pub const ACCESSIBLE_TEXT: &str = "需要重启 Antigravity：本次未开启调试端口，输入框状态栏暂无法加载。\
 重启会保留对话记录，但会中断正在运行的任务。回车：立即重启；Esc：稍后；空格：切换「不再询问」。";
 
 /// Runs the native GUI confirmation dialog directly in the current process (used by the

@@ -417,7 +417,7 @@ EOF
     want_launcher="1"
   elif _is_tty; then
     echo ""
-    echo "  macOS 从程序坞直接打开 Antigravity 时不带 --remote-debugging-port=0 参数，状态栏和中文界面需要重启一次才能生效。"
+    echo "  macOS 从程序坞直接打开 Antigravity 时不带 --remote-debugging-port=0 参数，输入框状态栏需要重启一次才能生效。"
     local ans
     ans="$(_ask "  是否在 ~/Applications 创建轻量启动器「${launcher_name}」（拖到程序坞即可首次直接生效，不改原版应用）？[Y/n] " || true)"
     case "$ans" in

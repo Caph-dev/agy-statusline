@@ -1,8 +1,8 @@
 //! Draws the statusline inside the Antigravity window over the Chrome DevTools Protocol,
-//! injects optional Chinese UI (including Swarm panel iframes and temporary English toggle),
-//! and auto-reloads stuck `"plugin unavailable"` side-panel iframes after sidecar restarts.
+//! injects optional seasonal composer atmosphere, and auto-reloads stuck `"plugin unavailable"`
+//! side-panel iframes after sidecar restarts.
 //!
-//! CDP is used for painting and i18n only. The page script (`web/bar.js`) has no data logic:
+//! CDP is used for painting only. The page script (`web/bar.js`) has no data logic:
 //! it mounts a bar above every chat input, exposes which conversation each input belongs to
 //! (`__agyBar.panes()`, polled every second, and reported at once through the `__agyBarPanes`
 //! binding when that set changes), and renders whatever JSON the engine pushes.
@@ -27,16 +27,7 @@ use tungstenite::{Message, WebSocket};
 
 const BAR_JS: &str = include_str!("../web/bar.js");
 const SEASON_JS: &str = include_str!("../web/season.js");
-// Chinese UI from agy-zh-pack (MIT, see i18n/LICENSE): translator v15 with detached-node guard,
-// scoped context overrides, sentence fallback, temporary English toggle, and per-frame options.
-const I18N_TRANSLATOR: &str = include_str!("../i18n/translator.js");
-const I18N_DICT: &str = include_str!("../i18n/zh-CN.json");
-const I18N_RULES: &str = include_str!("../i18n/zh-CN.rules.json");
 
-const MAIN_I18N_OPTS: &str = r#"{"noMissing":true}"#;
-const SWARM_I18N_OPTS: &str = r##"{"noMissing":true,"exclude":["[data-testid=\"swarm-message\"]","[data-testid=\"swarm-running-activity\"]","[data-testid=\"swarm-member-chip\"]",".o2-runt",".o2-thg",".o2-thn",".msg-body","#swarm-title","#raw"],"allow":["[data-testid=\"swarm-message-more\"]",".o2-thn > span","[data-testid=\"swarm-filters\"] option","[data-testid=\"swarm-channel-filter\"] option"],"rules":[["^From (\\S+)$","来自 $1"],["^To (@?\\S+)$","发给 $1"]]}"##;
-
-const ASK_BINDING: &str = "__agyZhAsk";
 /// The bar calls `window.__agyBarPanes(json)` as soon as the set of conversations on screen
 /// changes, so a conversation switch does not wait for the next [`POLL_EVERY`] poll.
 const PANES_BINDING: &str = "__agyBarPanes";
@@ -44,7 +35,6 @@ const POLL_EVERY: Duration = Duration::from_millis(1000);
 const PAGE_READ_TIMEOUT: Duration = Duration::from_millis(30);
 const PANEL_CHECK_SECS: u64 = 30;
 const PANEL_MAX_TRIES: u32 = 6;
-const FRAME_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 /// `Runtime.enable` (needed for `Runtime.addBinding`) makes V8 retain every `console.*` argument
 /// and thrown exception for the life of the session; releasing them periodically bounds that.
 const DISCARD_CONSOLE_EVERY: Duration = Duration::from_secs(60);
@@ -69,22 +59,6 @@ fn connect_ws(ws_url: &str, read_timeout: Duration) -> Result<WebSocket<TcpStrea
     let (ws, _) = tungstenite::client(ws_url, stream).map_err(|e| e.to_string())?;
     ws.get_ref().set_read_timeout(Some(read_timeout)).map_err(|e| e.to_string())?;
     Ok(ws)
-}
-
-fn i18n_source(dict: Option<&str>, rules: Option<&str>, opts: &str) -> String {
-    let d = dict.unwrap_or(I18N_DICT);
-    let r = rules.unwrap_or(I18N_RULES);
-    format!("try {{ ({I18N_TRANSLATOR})({d}, {r}, {opts}); }} catch (e) {{ console.warn('agy i18n', e); }}")
-}
-
-fn disable_i18n_expr() -> &'static str {
-    "if (window.__agyI18n) { try { if (window.__agyI18n.restore) window.__agyI18n.restore(); else if (window.__agyI18n.setPaused) window.__agyI18n.setPaused(true, true); else window.__agyI18n.update({}, []); } catch (e) {} window.__agyI18n.disable(); }"
-}
-
-fn pause_i18n_expr(paused: bool, quiet: bool) -> String {
-    format!(
-        "if (window.__agyI18n && window.__agyI18n.setPaused) {{ try {{ window.__agyI18n.setPaused({paused}, {quiet}); }} catch (e) {{}} }}"
-    )
 }
 
 fn season_source(cfg: &SeasonTheme) -> String {
@@ -397,8 +371,6 @@ fn check_and_reload_panel(ws_url: &str, check: &mut PanelCheck) {
 
 pub fn run(shared: SharedRef) {
     let connected: Arc<Mutex<HashSet<String>>> = Arc::default();
-    let connected_frames: Arc<Mutex<HashSet<String>>> = Arc::default();
-    let frame_fail_at: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
     let mut panel_checks: HashMap<String, PanelCheck> = HashMap::new();
     // `Window::Probe` pages that are not SSH windows (local HTTPS dev pages), with when they were
     // probed; the probe threads report them through `probe_rejects`.
@@ -432,7 +404,7 @@ pub fn run(shared: SharedRef) {
                             continue;
                         }
 
-                        // 1. Main Antigravity windows: statusline + i18n
+                        // 1. Main Antigravity windows: statusline + optional seasonal atmosphere
                         let window = classify(kind, url, &hub);
                         if window != Window::No {
                             let rejected = window == Window::Probe
@@ -463,38 +435,7 @@ pub fn run(shared: SharedRef) {
                             continue;
                         }
 
-                        // 2. Swarm panel iframes (`plugin://swarm--...`): optional Chinese UI
-                        if kind == "iframe" && url.starts_with("plugin://swarm--") {
-                            let in_cooldown = frame_fail_at
-                                .lock()
-                                .ok()
-                                .and_then(|m| m.get(&id).copied())
-                                .is_some_and(|at| at.elapsed() < FRAME_RETRY_COOLDOWN);
-                            if in_cooldown
-                                || !connected_frames.lock().map(|mut c| c.insert(id.clone())).unwrap_or(false)
-                            {
-                                continue;
-                            }
-                            let (shared, connected_frames, frame_fail_at) =
-                                (shared.clone(), connected_frames.clone(), frame_fail_at.clone());
-                            thread::spawn(move || {
-                                if let Err(e) = run_swarm_frame(&id, &ws, &shared) {
-                                    eprintln!("[agy-statusline] swarm frame {}: {e}", &id[..id.len().min(8)]);
-                                    if let Ok(mut m) = frame_fail_at.lock() {
-                                        m.insert(id.clone(), Instant::now());
-                                    }
-                                }
-                                if let Ok(mut s) = shared.0.lock() {
-                                    s.swarm_frames.remove(&id);
-                                }
-                                if let Ok(mut c) = connected_frames.lock() {
-                                    c.remove(&id);
-                                }
-                            });
-                            continue;
-                        }
-
-                        // 3. Our own side-panel iframe: auto-reload if stuck on "plugin unavailable"
+                        // 2. Our own side-panel iframe: auto-reload if stuck on "plugin unavailable"
                         if kind == "iframe" && panel_port > 0 && panel_iframe_port(url) == Some(panel_port) {
                             seen_panels.insert(id.clone());
                             let entry = panel_checks.entry(id).or_default();
@@ -505,9 +446,6 @@ pub fn run(shared: SharedRef) {
                         }
                     }
                     panel_checks.retain(|id, _| seen_panels.contains(id));
-                    if let Ok(mut m) = frame_fail_at.lock() {
-                        m.retain(|_, at| at.elapsed() < FRAME_RETRY_COOLDOWN);
-                    }
 
                     let n = connected.lock().map(|c| c.len()).unwrap_or(0);
                     if n > 0 {
@@ -582,28 +520,12 @@ fn pane_ids(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
 }
 
-/// Handles `window.__agyZhAsk(...)` calls from translator v15 (e.g. Ctrl+Alt+E temporary English toggle).
-fn handle_ask_binding(origin_id: &str, payload: &str, shared: &SharedRef) {
-    let Ok(v) = serde_json::from_str::<Value>(payload) else { return };
-    if v["t"].as_str() == Some("english") {
-        let on = v["on"].as_bool().unwrap_or(false);
-        if let Ok(mut s) = shared.0.lock() {
-            s.ui_zh_paused = on;
-            s.ui_zh_pause_rev += 1;
-            s.ui_zh_pause_origin = Some(origin_id.to_string());
-            s.ui_zh_pause_quiet = true;
-        }
-        wake(shared);
-    }
-}
-
 fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(), String> {
     let ws = connect_ws(ws_url, PAGE_READ_TIMEOUT)?;
     let mut page = Page { ws, seq: 0 };
 
     page.send("Page.enable", json!({}))?;
     let _ = page.send("Runtime.enable", json!({}));
-    let _ = page.send("Runtime.addBinding", json!({ "name": ASK_BINDING }));
     let _ = page.send("Runtime.addBinding", json!({ "name": PANES_BINDING }));
     // Survives reloads and navigations; the evaluate below covers the already-loaded document.
     page.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": BAR_JS }))?;
@@ -615,12 +537,6 @@ fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(),
     let mut pushed_rev = 0u64;
     let mut is_remote = false;
     let mut poll_id: Option<u64> = None;
-    let mut zh_applied: Option<bool> = None;
-    let mut zh_rev = u64::MAX;
-    let mut zh_pause_rev = 0u64;
-    let mut zh_add_id: Option<u64> = None;
-    let mut zh_script: Option<String> = None;
-    let mut zh_old_script: Option<String> = None;
     let mut season_applied: Option<SeasonTheme> = None;
     let mut season_add_id: Option<u64> = None;
     let mut season_script: Option<String> = None;
@@ -654,30 +570,15 @@ fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(),
             Ok(Message::Text(t)) => {
                 let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                 if v["method"].as_str() == Some("Runtime.bindingCalled")
+                    && v["params"]["name"].as_str() == Some(PANES_BINDING)
                     && let Some(payload) = v["params"]["payload"].as_str()
                 {
-                    match v["params"]["name"].as_str() {
-                        Some(ASK_BINDING) => {
-                            handle_ask_binding(id, payload, shared);
-                            continue;
-                        }
-                        Some(PANES_BINDING) => {
-                            // SSH remote windows never call it (their bar is a stub), but stay
-                            // consistent with the poll, which owns the remote flag.
-                            if !is_remote && let Ok(p) = serde_json::from_str::<Value>(payload) {
-                                set_page_panes(id, pane_ids(&p["panes"]), shared);
-                            }
-                            continue;
-                        }
-                        _ => {}
+                    // SSH remote windows never call it (their bar is a stub), but stay
+                    // consistent with the poll, which owns the remote flag.
+                    if !is_remote && let Ok(p) = serde_json::from_str::<Value>(payload) {
+                        set_page_panes(id, pane_ids(&p["panes"]), shared);
                     }
-                }
-                if zh_add_id.is_some() && v["id"].as_u64() == zh_add_id {
-                    zh_add_id = None;
-                    zh_script = v["result"]["identifier"].as_str().map(str::to_string);
-                    if let Some(old) = zh_old_script.take() {
-                        let _ = page.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": old }));
-                    }
+                    continue;
                 }
                 if season_add_id.is_some() && v["id"].as_u64() == season_add_id {
                     season_add_id = None;
@@ -736,69 +637,10 @@ fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(),
             Err(e) => return Err(e.to_string()),
         }
 
-        let (
-            rev,
-            payload,
-            want_zh,
-            i18n_rev,
-            i18n_dict,
-            i18n_rules,
-            pause_rev,
-            paused,
-            pause_origin,
-            pause_quiet,
-            want_season,
-        ) = match shared.0.lock() {
-            Ok(s) => {
-                let need_zh_src = s.ui_zh && (zh_applied != Some(true) || zh_rev != s.i18n_rev);
-                (
-                    s.rev,
-                    if s.rev != pushed_rev { s.payload.clone() } else { String::new() },
-                    s.ui_zh,
-                    s.i18n_rev,
-                    if need_zh_src { s.i18n_dict.clone() } else { None },
-                    if need_zh_src { s.i18n_rules.clone() } else { None },
-                    s.ui_zh_pause_rev,
-                    s.ui_zh_paused,
-                    s.ui_zh_pause_origin.clone(),
-                    s.ui_zh_pause_quiet,
-                    s.season.clone(),
-                )
-            }
+        let (rev, payload, want_season) = match shared.0.lock() {
+            Ok(s) => (s.rev, if s.rev != pushed_rev { s.payload.clone() } else { String::new() }, s.season.clone()),
             Err(_) => return Err("state poisoned".into()),
         };
-        if zh_add_id.is_none() && (zh_applied != Some(want_zh) || (want_zh && zh_rev != i18n_rev)) {
-            if want_zh {
-                let src = i18n_source(i18n_dict.as_deref(), i18n_rules.as_deref(), MAIN_I18N_OPTS);
-                // Register new script first, then remove old once its identifier arrives (zero-gap).
-                zh_old_script = zh_script.take();
-                page.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": src }))?;
-                zh_add_id = Some(page.seq);
-                page.send("Runtime.evaluate", json!({ "expression": src }))?;
-                zh_rev = i18n_rev;
-                if paused {
-                    page.send("Runtime.evaluate", json!({ "expression": pause_i18n_expr(true, true) }))?;
-                }
-                zh_pause_rev = pause_rev;
-            } else {
-                if let Some(sid) = zh_script.take() {
-                    page.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": sid }))?;
-                }
-                if let Some(old) = zh_old_script.take() {
-                    page.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": old }))?;
-                }
-                // Translator v15 remembers original English strings in WeakMaps: updating with
-                // empty dict/rules restores all translated text immediately before disconnecting.
-                page.send("Runtime.evaluate", json!({ "expression": disable_i18n_expr() }))?;
-                zh_pause_rev = pause_rev;
-            }
-            zh_applied = Some(want_zh);
-        } else if want_zh && zh_applied == Some(true) && zh_pause_rev != pause_rev {
-            zh_pause_rev = pause_rev;
-            if pause_origin.as_deref() != Some(id) {
-                page.send("Runtime.evaluate", json!({ "expression": pause_i18n_expr(paused, pause_quiet) }))?;
-            }
-        }
         if season_add_id.is_none() && season_applied.as_ref() != Some(&want_season) {
             let was_active = season_applied.as_ref().is_some_and(SeasonTheme::is_active);
             if want_season.is_active() {
@@ -839,107 +681,6 @@ fn run_page(id: &str, url: &str, ws_url: &str, shared: &SharedRef) -> Result<(),
                 toast_tried = Some(Instant::now());
                 page.send("Runtime.evaluate", json!({ "expression": toast_expr(&text), "returnByValue": true }))?;
                 toast_id = Some(page.seq);
-            }
-        }
-    }
-}
-
-/// Injects translator v15 with Swarm-specific exclude/allow/rules into `plugin://swarm--` iframes.
-fn run_swarm_frame(id: &str, ws_url: &str, shared: &SharedRef) -> Result<(), String> {
-    let ws = connect_ws(ws_url, Duration::from_millis(300))?;
-    let mut page = Page { ws, seq: 0 };
-
-    let _ = page.send("Page.enable", json!({}));
-    let _ = page.send("Runtime.enable", json!({}));
-    let _ = page.send("Runtime.addBinding", json!({ "name": ASK_BINDING }));
-    if let Ok(mut s) = shared.0.lock() {
-        s.swarm_frames.insert(id.to_string());
-    }
-
-    let mut zh_applied: Option<bool> = None;
-    let mut zh_rev = u64::MAX;
-    let mut zh_pause_rev = 0u64;
-    let mut zh_add_id: Option<u64> = None;
-    let mut zh_script: Option<String> = None;
-    let mut zh_old_script: Option<String> = None;
-    let mut discarded_at = Instant::now();
-
-    loop {
-        if discarded_at.elapsed() >= DISCARD_CONSOLE_EVERY {
-            discarded_at = Instant::now();
-            page.send("Runtime.discardConsoleEntries", json!({}))?;
-        }
-        match page.ws.read() {
-            // Falls through (no `continue`) so a console flood cannot starve the work below.
-            Ok(Message::Text(t)) if is_ignored_event(t.as_str()) => {}
-            Ok(Message::Text(t)) => {
-                let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
-                if v["method"].as_str() == Some("Runtime.bindingCalled")
-                    && v["params"]["name"].as_str() == Some(ASK_BINDING)
-                    && let Some(payload) = v["params"]["payload"].as_str()
-                {
-                    handle_ask_binding(id, payload, shared);
-                    continue;
-                }
-                if zh_add_id.is_some() && v["id"].as_u64() == zh_add_id {
-                    zh_add_id = None;
-                    zh_script = v["result"]["identifier"].as_str().map(str::to_string);
-                    if let Some(old) = zh_old_script.take() {
-                        let _ = page.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": old }));
-                    }
-                }
-            }
-            Ok(Message::Close(_)) => return Ok(()),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(e.to_string()),
-        }
-
-        let (want_zh, i18n_rev, i18n_dict, i18n_rules, pause_rev, paused, pause_origin) = match shared.0.lock() {
-            Ok(s) => {
-                let need_zh_src = s.ui_zh && (zh_applied != Some(true) || zh_rev != s.i18n_rev);
-                (
-                    s.ui_zh,
-                    s.i18n_rev,
-                    if need_zh_src { s.i18n_dict.clone() } else { None },
-                    if need_zh_src { s.i18n_rules.clone() } else { None },
-                    s.ui_zh_pause_rev,
-                    s.ui_zh_paused,
-                    s.ui_zh_pause_origin.clone(),
-                )
-            }
-            Err(_) => return Err("state poisoned".into()),
-        };
-
-        if zh_add_id.is_none() && (zh_applied != Some(want_zh) || (want_zh && zh_rev != i18n_rev)) {
-            if want_zh {
-                let src = i18n_source(i18n_dict.as_deref(), i18n_rules.as_deref(), SWARM_I18N_OPTS);
-                zh_old_script = zh_script.take();
-                if page.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": src })).is_ok() {
-                    zh_add_id = Some(page.seq);
-                }
-                page.send("Runtime.evaluate", json!({ "expression": src }))?;
-                zh_rev = i18n_rev;
-                if paused {
-                    page.send("Runtime.evaluate", json!({ "expression": pause_i18n_expr(true, true) }))?;
-                }
-                zh_pause_rev = pause_rev;
-            } else {
-                if let Some(sid) = zh_script.take() {
-                    let _ = page.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": sid }));
-                }
-                if let Some(old) = zh_old_script.take() {
-                    let _ = page.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": old }));
-                }
-                page.send("Runtime.evaluate", json!({ "expression": disable_i18n_expr() }))?;
-                zh_pause_rev = pause_rev;
-            }
-            zh_applied = Some(want_zh);
-        } else if want_zh && zh_applied == Some(true) && zh_pause_rev != pause_rev {
-            zh_pause_rev = pause_rev;
-            if pause_origin.as_deref() != Some(id) {
-                page.send("Runtime.evaluate", json!({ "expression": pause_i18n_expr(paused, true) }))?;
             }
         }
     }
@@ -1001,18 +742,9 @@ mod tests {
     fn recognizes_ignored_runtime_events() {
         assert!(is_ignored_event(r#"{"method":"Runtime.consoleAPICalled","params":{"type":"log","args":[]}}"#));
         assert!(is_ignored_event(r#"{"method":"Runtime.exceptionThrown","params":{"timestamp":1}}"#));
-        assert!(!is_ignored_event(r#"{"method":"Runtime.bindingCalled","params":{"name":"__agyZhAsk"}}"#));
+        assert!(!is_ignored_event(r#"{"method":"Runtime.bindingCalled","params":{"name":"__agyBarPanes"}}"#));
         assert!(!is_ignored_event(r#"{"id":3,"result":{"result":{"value":"Runtime.consoleAPICalled"}}}"#));
         assert!(!is_ignored_event(""));
-    }
-
-    #[test]
-    fn swarm_i18n_opts_is_valid_json() {
-        let v: Value = serde_json::from_str(SWARM_I18N_OPTS).expect("valid Swarm opts JSON");
-        assert_eq!(v["noMissing"], true);
-        assert!(v["exclude"].as_array().is_some_and(|a| !a.is_empty()));
-        assert!(v["allow"].as_array().is_some_and(|a| !a.is_empty()));
-        assert!(v["rules"].as_array().is_some_and(|a| a.len() == 2));
     }
 
     #[test]

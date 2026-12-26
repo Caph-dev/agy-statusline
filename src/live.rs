@@ -530,8 +530,6 @@ pub struct Shared {
     /// Whether each connected page's document is hidden (minimized or in the background); the
     /// quota is read less often while every window is (see `tick::quota_due`).
     pub page_hidden: HashMap<String, bool>,
-    /// Swarm panel iframes currently connected over CDP for optional Chinese UI.
-    pub swarm_frames: HashSet<String>,
     /// Bound HTTP port of this sidecar's UI panel (used to auto-reload stuck "plugin unavailable" iframes).
     pub panel_port: u16,
     pub cdp_status: String,
@@ -541,19 +539,8 @@ pub struct Shared {
     pub ls_status: String,
     /// Hook datagrams received since the engine last looked: (event, conversation id).
     pub hook_events: Vec<(String, String)>,
-    /// Mirrors `config.ui_zh` for the CDP threads.
-    pub ui_zh: bool,
     /// Mirrors `config.season` for the CDP threads (injected on demand when enabled).
     pub season: SeasonTheme,
-    /// Temporary English override (Ctrl+Alt+E / Ctrl+Option+E or panel button), synced across pages & Swarm frames.
-    pub ui_zh_paused: bool,
-    pub ui_zh_pause_rev: u64,
-    pub ui_zh_pause_origin: Option<String>,
-    pub ui_zh_pause_quiet: bool,
-    /// Optional online i18n dictionary/rules (merged with bundled), pushed when `i18n_rev` increments.
-    pub i18n_dict: Option<String>,
-    pub i18n_rules: Option<String>,
-    pub i18n_rev: u64,
     /// Optional online price table synced from `data/prices.json` (plus `models.dev` fallback).
     pub online_prices: Option<OnlinePrices>,
     /// Conversations currently running, for the restart button's warning.
@@ -1683,10 +1670,8 @@ pub fn run(shared: SharedRef) {
                     last_usage_sync = Some(Instant::now());
                 }
                 let running = eng.summaries.values().filter(|s| s.active()).count();
-                let ui_zh = cfg.ui_zh;
                 let season = cfg.season.clone();
                 set_status(&shared, |s| {
-                    s.ui_zh = ui_zh;
                     s.season = season;
                     s.running = running;
                 });

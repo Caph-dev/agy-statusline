@@ -1086,7 +1086,7 @@ fn show_fallback_message_box() -> PromptResult {
     let title = to_wide_null("AGY Statusline");
     let text = to_wide_null(
         "需要重启 Antigravity\n\n\
-         本次未开启调试端口，状态栏和中文界面暂无法加载。\n\
+         本次未开启调试端口，输入框状态栏暂无法加载。\n\
          重启会保留对话记录，但会中断正在运行的任务。\n\n\
          （可在侧边栏 Settings 中修改该行为。）",
     );

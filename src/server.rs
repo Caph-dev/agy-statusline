@@ -335,40 +335,16 @@ fn handle_client(stream: TcpStream, ui_token: String) {
                             "cdp": s.cdp_status,
                             "ls": s.ls_status,
                             "pages": s.pages.len(),
-                            "swarmFrames": s.swarm_frames.len(),
                             "panes": s.panes.values().flatten().collect::<Vec<_>>(),
                             "rev": s.rev,
                             "running": s.running,
                             "debug": !s.pages.is_empty(),
-                            "uiZh": s.ui_zh,
-                            "zhPaused": s.ui_zh_paused,
                             "relaunch": relaunch::status_json(&plugin_data),
                         })
                     });
                     s.unwrap_or_else(|_| json!({}))
                 }
                 None => json!({ "cdp": "live engine not running", "ls": "" }),
-            };
-            send_response(stream, 200, "application/json", &serde_json::to_vec(&out).unwrap_or_default());
-        }
-        ("POST", "/api/i18n/toggle-english") => {
-            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let out = match LIVE.get() {
-                Some(shared) => {
-                    let paused = if let Ok(mut s) = shared.0.lock() {
-                        let next = payload["paused"].as_bool().unwrap_or(!s.ui_zh_paused);
-                        s.ui_zh_paused = next;
-                        s.ui_zh_pause_rev += 1;
-                        s.ui_zh_pause_origin = None;
-                        s.ui_zh_pause_quiet = false;
-                        next
-                    } else {
-                        false
-                    };
-                    wake(shared);
-                    json!({ "ok": true, "paused": paused })
-                }
-                None => json!({ "ok": false, "error": "engine not started" }),
             };
             send_response(stream, 200, "application/json", &serde_json::to_vec(&out).unwrap_or_default());
         }
@@ -426,16 +402,10 @@ fn handle_client(stream: TcpStream, ui_token: String) {
         ("POST", "/api/config") => {
             let patch: ConfigPatch = serde_json::from_slice(&body).unwrap_or_default();
             let toggle_sync = patch.online_data_sync;
-            let prev_ui_zh = load_config(&plugin_data).ui_zh;
             let cfg = apply_config_patch(&plugin_data, patch);
             if let Some(shared) = LIVE.get() {
                 if let Ok(mut s) = shared.0.lock() {
                     s.season = cfg.season.clone();
-                    if cfg.ui_zh != prev_ui_zh {
-                        s.ui_zh_paused = false;
-                        s.ui_zh_pause_rev += 1;
-                        s.ui_zh_pause_origin = None;
-                    }
                 }
                 if let Some(en) = toggle_sync {
                     updater::apply_remote_cache_to_shared(&plugin_data, shared, en);
@@ -508,7 +478,6 @@ fn start_live(panel_port: u16) {
     let shared: crate::live::SharedRef = std::sync::Arc::default();
     if let Ok(mut s) = shared.0.lock() {
         s.panel_port = panel_port;
-        s.ui_zh = init_cfg.ui_zh;
         s.season = init_cfg.season;
     }
     let _ = LIVE.set(shared.clone());

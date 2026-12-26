@@ -6,7 +6,7 @@
 
 **A native Rust statusline & telemetry plugin for Google Antigravity 2.x Desktop (macOS / Windows)**
 
-Live in-page statusline · Usage analytics & per-call drill-down · 8 light/dark themes · Optional Chinese UI · Verified self-updates
+Live in-page statusline · Usage analytics & per-call drill-down · 8 light/dark themes · Bilingual panel UI · Verified self-updates
 
 [![Release](https://img.shields.io/github/v/release/Caph-dev/agy-statusline?label=Release)](https://github.com/Caph-dev/agy-statusline/releases/latest)
 [![License](https://img.shields.io/github/license/Caph-dev/agy-statusline)](LICENSE)
@@ -31,8 +31,7 @@ Live in-page statusline · Usage analytics & per-call drill-down · 8 light/dark
 - **Five-Tab Auxiliary Pane (`AUX_PANE`)**: Sticky live statusline preview at the top with **Overview / Turns / Usage / Theme / Settings** tabs below, including an on-demand context compaction checkpoint viewer.
 - **Usage Dashboard & History Backfill**: 7 / 30 / All-time (up to 400 days, automatically weekly-bucketed beyond 62 days) stacked model cost charts, unified Desktop + `agy CLI` spend tracking, 6-cause cache-miss analysis, per-day **Calls / By Conversation** drill-down (with source/model/miss filters & pagination), and per-account weekly quota period segmentation, early-reset detection (`↺`), cycle-start capacity (`cap ≈`), and past-cycle history.
 - **Layered Appearance Customization**: 8 light/dark palettes (rendered as live mini-bar cards in the `Theme` tab), 3 shapes, 4 quota meters, `compact` / `full` density, and 4 inline icon styles (zero external font downloads).
-- **Optional Chinese UI**: Bundles [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack)'s dictionary & translator v15 with main-window + Swarm panel translation, **instant on/off switching** (restores original English without reloading), temporary English hotkey (`Ctrl+Option+E` on macOS / `Ctrl+Alt+E` on Windows, synced across windows & Swarm), and hover-for-English error tooltips.
-- **Cross-Platform Relaunch & Self-Updater**: macOS & Windows debug-port relaunch with main-process flag checks to prevent false restarts; built-in GitHub Releases updater with `SHA256SUMS` verification & rollback (optionally automatic a day after release), plus optional online sync of dictionary and official pricing data.
+- **Cross-Platform Relaunch & Self-Updater**: macOS & Windows debug-port relaunch with main-process flag checks to prevent false restarts; built-in GitHub Releases updater with `SHA256SUMS` verification & rollback (optionally automatic a day after release), plus optional online sync of official pricing data.
 
 ---
 
@@ -84,7 +83,7 @@ Download the archive for your platform from [Releases](https://github.com/Caph-d
 
 ---
 
-## Enabling the In-Page Statusline & Chinese UI
+## Enabling the In-Page Statusline
 
 Starting with Antigravity 2.33.0, injecting scripts into the main window over CDP requires launching Antigravity with `--remote-debugging-port=0`. (Without this flag, the side pane still works normally.)
 
@@ -128,7 +127,7 @@ Every segment includes a custom hover tooltip (unaffected by live redraws) and c
 | **Turns** | Reverse-chronological log of every model call in the conversation (timestamp, context size, cache hit % & miss-cause badges, costly-call highlight, output tokens, cost, TPS, TTFT, action summary, and clickable compaction checkpoints) |
 | **Usage** | Today's 4 KPI cards (Desktop + `agy CLI`, with cache-miss waste estimate), 7 / 30 / All-time (up to 400 days, weekly-bucketed >62d) stacked model chart, daily summary table, **click-any-day drill-down** (`Calls` / `By Conversation` tabs, source/model/miss filters & pagination), and per-account weekly quota period segmentation, early-reset markers (`↺`), cycle-start capacity (`cap ≈`), and past-cycle history; backfills historical Desktop + CLI data read-only on first run |
 | **Theme** | 8 light/dark palettes (Cometix, Catppuccin, Tokyo Night, Rosé Pine, Gruvbox, Nord, Dracula, Mono) rendered as live mini statusline cards, plus shape (`plain` / `pill` / `powerline`), quota meter (`thin` / `cells` / `ring` / `none`), density (`compact` / `full`), and icon (`solid` / `outline` / `unicode` / `off`) controls |
-| **Settings** | Master bar toggle & 12 segment checkboxes, instant Chinese UI toggle & temporary English button/hotkey (`Ctrl+Option+E` / `Ctrl+Alt+E`), costly-call alert threshold, cross-platform debug relaunch policy & button, **Update Center** (verified plugin self-update with optional auto-update + online dict/price sync), quota source and quota number switches, and calculation settings |
+| **Settings** | Master bar toggle & 12 segment checkboxes, panel & tooltip language toggle (Chinese / English), costly-call alert threshold, cross-platform debug relaunch policy & button, **Update Center** (verified plugin self-update with optional auto-update + online price sync), quota source and quota number switches, and calculation settings |
 
 ---
 
@@ -138,7 +137,7 @@ Every segment includes a custom hover tooltip (unaffected by live redraws) and c
 - **Privacy & Storage Safety**: Only settings, numeric usage aggregates, CLI day index, and quota samples are stored under `plugin_data/agy-statusline/`. Conversation contents and raw emails are never persisted (accounts are keyed by masked email + FNV-1a hash; compaction summaries are read on-demand from local `transcript_full.jsonl` behind UI token auth). All state files use atomic writes and automatically back up unparseable files as `.bad-*` instead of overwriting them.
 - **Network Access**: Strictly read-only, proxy-aware (env vars, macOS `scutil --proxy`, Windows registry proxy), and toggleable in **Settings → Update Center**:
   1. Checking/downloading releases and `SHA256SUMS` from this repository's GitHub Releases (installs on click by default, or a day after release with "Update the plugin automatically" on; refuses to overwrite `.git` dev checkouts);
-  2. Optional commit-pinned sync of dictionary, rules, and `data/prices.json` from this repository (`Caph-dev/agy-statusline`) via jsDelivr / GitHub raw, with best-effort `models.dev/api.json` fallback for newly released models.
+  2. Optional commit-pinned sync of `data/prices.json` from this repository (`Caph-dev/agy-statusline`) via jsDelivr / GitHub raw, with best-effort `models.dev/api.json` fallback for newly released models.
 
 ---
 
@@ -152,6 +151,6 @@ Every segment includes a custom hover tooltip (unaffected by live redraws) and c
 
 ## Acknowledgements & License
 
-- Statusline visual layout, color themes, and Chinese UI dictionary/translator inspired by or sourced from [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack) and [CCometixLine](https://github.com/Haleclipse/CCometixLine).
+- Statusline visual layout and color themes inspired by [agy-zh-pack](https://github.com/ncdeng/agy-zh-pack) and [CCometixLine](https://github.com/Haleclipse/CCometixLine).
 - Color palettes adapted from Catppuccin, Tokyo Night, Rosé Pine, Gruvbox, Nord, and Dracula.
-- Licensed under **MIT** ([LICENSE](LICENSE)). Files under `i18n/` retain agy-zh-pack's MIT license ([i18n/LICENSE](i18n/LICENSE)). `web/preload.js` is Antigravity's built-in sidecar bridge script and is outside this project's license.
+- Licensed under **MIT** ([LICENSE](LICENSE)). `web/preload.js` is Antigravity's built-in sidecar bridge script and is outside this project's license.

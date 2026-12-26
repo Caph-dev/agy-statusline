@@ -358,9 +358,7 @@ pub struct Config {
     pub bar_segments: BarSegments,
     pub bar_look: BarLook,
     pub season: SeasonTheme,
-    /// Translate Antigravity's UI to Chinese (i18n/, from agy-zh-pack).
-    pub ui_zh: bool,
-    /// Language for the statusline tooltips and side panel: `zh` | `en` | `auto` (follows `ui_zh`).
+    /// Language for the statusline tooltips and side panel: `zh` | `en`.
     pub panel_lang: String,
     /// Behavior when Antigravity was launched without `--remote-debugging-port`: never | ask | auto.
     pub relaunch_mode: String,
@@ -369,7 +367,7 @@ pub struct Config {
     /// Install a new release automatically once it has been out for a day (needs `online_updates`;
     /// off by default, following `agy-zh-pack` v2.0.35).
     pub auto_update: bool,
-    /// Periodically sync i18n dictionary & prices.json (plus optional models.dev fallback).
+    /// Periodically sync online prices.json (plus optional models.dev fallback).
     pub online_data_sync: bool,
     /// Highlight single model calls at or above this USD threshold (0 disables the alert).
     pub costly_call_usd: f64,
@@ -430,7 +428,6 @@ impl Default for Config {
             bar_segments: BarSegments::default(),
             bar_look: BarLook::default(),
             season: SeasonTheme::default(),
-            ui_zh: false,
             panel_lang: "zh".into(),
             relaunch_mode: "never".into(),
             online_updates: true,
@@ -455,7 +452,6 @@ pub struct ConfigPatch {
     pub bar_segments: Option<BarSegments>,
     pub bar_look: Option<BarLook>,
     pub season: Option<SeasonTheme>,
-    pub ui_zh: Option<bool>,
     pub panel_lang: Option<String>,
     pub relaunch_mode: Option<String>,
     pub online_updates: Option<bool>,
@@ -489,7 +485,7 @@ fn sanitize_quota_number(s: &str) -> String {
 
 fn sanitize_panel_lang(s: &str) -> String {
     match s {
-        "zh" | "en" | "auto" => s.to_string(),
+        "zh" | "en" => s.to_string(),
         _ => "zh".to_string(),
     }
 }
@@ -497,17 +493,7 @@ fn sanitize_panel_lang(s: &str) -> String {
 impl Config {
     /// Effective language (`"zh"` or `"en"`) for statusline tooltips and the side panel.
     pub fn effective_panel_lang(&self) -> &'static str {
-        match self.panel_lang.as_str() {
-            "en" => "en",
-            "auto" => {
-                if self.ui_zh {
-                    "zh"
-                } else {
-                    "en"
-                }
-            }
-            _ => "zh",
-        }
+        if self.panel_lang == "en" { "en" } else { "zh" }
     }
 }
 
@@ -1044,9 +1030,6 @@ pub fn apply_config_patch(plugin_data: &Path, patch: ConfigPatch) -> Config {
         v.sanitize();
         cfg.season = v;
     }
-    if let Some(v) = patch.ui_zh {
-        cfg.ui_zh = v;
-    }
     if let Some(v) = patch.panel_lang {
         cfg.panel_lang = sanitize_panel_lang(&v);
     }
@@ -1251,10 +1234,10 @@ mod tests {
     }
 
     #[test]
-    fn panel_lang_sanitizes_and_resolves_auto() {
+    fn panel_lang_sanitizes_and_keeps_legacy_config_compatible() {
         assert_eq!(sanitize_panel_lang("zh"), "zh");
         assert_eq!(sanitize_panel_lang("en"), "en");
-        assert_eq!(sanitize_panel_lang("auto"), "auto");
+        assert_eq!(sanitize_panel_lang("auto"), "zh");
         assert_eq!(sanitize_panel_lang("fr"), "zh");
 
         let mut cfg = Config::default();
@@ -1263,13 +1246,12 @@ mod tests {
 
         cfg.panel_lang = "en".into();
         assert_eq!(cfg.effective_panel_lang(), "en");
-
-        cfg.panel_lang = "auto".into();
-        cfg.ui_zh = false;
-        assert_eq!(cfg.effective_panel_lang(), "en");
-        cfg.ui_zh = true;
-        assert_eq!(cfg.effective_panel_lang(), "zh");
         assert!(cfg.toolbar_shortcut);
+
+        // Existing config.toml files with removed `ui_zh` or legacy `panel_lang = "auto"` still load cleanly.
+        let legacy: Config = toml::from_str("ui_zh = true\npanel_lang = \"auto\"\n").unwrap();
+        assert_eq!(sanitize_panel_lang(&legacy.panel_lang), "zh");
+        assert_eq!(legacy.effective_panel_lang(), "zh");
     }
 
     #[test]
