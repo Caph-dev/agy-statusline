@@ -77,7 +77,7 @@ impl Engine {
         let first_at = own.iter().map(|p| p.call.at_ms).min().unwrap_or(0);
         let last_at = own.iter().map(|p| p.call.at_ms).max().unwrap_or(0);
         let wall_sec = ((last_at - first_at).max(0) as f64) / 1000.0;
-        let rate_per_hr = (wall_sec > 600.0).then(|| view.cost_conv / (wall_sec / 3600.0));
+        let rate_per_hr = (wall_sec > 600.0).then_some(view.cost_conv / (wall_sec / 3600.0));
 
         // Context
         let last = own.last().map(|p| p.call);
@@ -379,7 +379,7 @@ impl SpeedTotals {
     // Same numerator as Call::tps, weighted by streaming time rather than request count.
     fn tps(&self) -> Option<f64> {
         let seconds = self.ms / 1000.0;
-        (self.output >= MIN_TOTAL_OUTPUT && seconds >= MIN_TOTAL_SEC).then(|| self.output as f64 / seconds)
+        (self.output >= MIN_TOTAL_OUTPUT && seconds >= MIN_TOTAL_SEC).then_some(self.output as f64 / seconds)
     }
 }
 

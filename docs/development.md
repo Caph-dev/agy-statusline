@@ -93,7 +93,7 @@ UPDATE_SNAPSHOTS=1 cargo test snapshot
 
 ## CI 与发版流程
 
-- **`.github/workflows/ci.yml`**：推送到 `main` 或提 PR 时执行格式检查、JS 语法检查、JSON 清单检查，并在 macOS、Windows、Linux 三平台运行 `cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --locked`。
+- **`.github/workflows/ci.yml`**：推送到 `main` 或提 PR 时执行格式检查、JS 语法检查、JSON 清单检查，并在 Windows、Linux 平台运行 `cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --locked`（macOS 侧在本地运行）。
 - **`.github/workflows/release.yml`**：推送 `v*` 标签后自动校验版本号一致（标签、`Cargo.toml`、`plugin.json` 三处必须相同，且 `CHANGELOG.md` 包含对应版本变更），构建 macOS 通用二进制（`aarch64` + `x86_64`）与 Windows x64 二进制，打包生成 `SHA256SUMS`，并自动提取 `CHANGELOG.md` 对应章节作为 GitHub Release 正文。
 
 发布新版本：

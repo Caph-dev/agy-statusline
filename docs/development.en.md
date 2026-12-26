@@ -87,7 +87,7 @@ cargo test --locked
 
 ## CI & Releases
 
-- **`.github/workflows/ci.yml`**: runs `cargo fmt --check`, JS syntax checks, JSON manifest validation, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` on macOS, Windows, and Linux.
+- **`.github/workflows/ci.yml`**: runs `cargo fmt --check`, JS syntax checks, JSON manifest validation, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` on Windows and Linux (macOS checks are run locally).
 - **`.github/workflows/release.yml`**: pushing a `v*` tag verifies that the tag matches `Cargo.toml` and `plugin.json` and has a matching section in `CHANGELOG.md`, builds the macOS universal binary (`aarch64` + `x86_64`) and Windows x64 binary, packages plugin archives with `SHA256SUMS`, and publishes the extracted `CHANGELOG.md` section as the GitHub Release notes.
 
 To publish a release:
