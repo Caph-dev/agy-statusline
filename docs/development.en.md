@@ -88,13 +88,15 @@ cargo test --locked
 ## CI & Releases
 
 - **`.github/workflows/ci.yml`**: runs `cargo fmt --check`, JS syntax checks, JSON manifest validation, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` on Windows and Linux (macOS checks are run locally).
-- **`.github/workflows/release.yml`**: pushing a `v*` tag verifies that the tag matches `Cargo.toml` and `plugin.json` and has a matching section in `CHANGELOG.md`, builds the macOS universal binary (`aarch64` + `x86_64`) and Windows x64 binary, packages plugin archives with `SHA256SUMS`, and publishes the extracted `CHANGELOG.md` section as the GitHub Release notes.
+- **`.github/workflows/release.yml`**: pushing a `v*` tag verifies that the tag matches `Cargo.toml` and `plugin.json` and has a matching section in `CHANGELOG.md`, builds the Windows x64 binary, packages it with `SHA256SUMS`, and creates a **Draft** GitHub Release with the extracted `CHANGELOG.md` release notes. macOS packaging and final publishing run locally via `./scripts/release-macos.sh vX.Y.Z` (which merges `SHA256SUMS`, uploads the macOS archive, and publishes the release).
 
 To publish a release:
 
 ```bash
-# 1. Add the target version section (e.g. v0.4.0) to CHANGELOG.md
-# 2. Bump version in Cargo.toml, Cargo.lock, and plugin.json and commit
-# 3. Tag and push to trigger the Release workflow
-git tag v0.4.0 && git push origin v0.4.0
+# 1. Add the target version section (e.g. v0.5.15) to CHANGELOG.md
+# 2. Bump version in Cargo.toml, Cargo.lock, plugin.json, and data/meta.json and commit
+# 3. Tag and push to trigger the Windows Release workflow (creates a Draft Release)
+git tag -a v0.5.15 -m "v0.5.15" && git push origin main && git push origin v0.5.15
+# 4. Build/package macOS locally, merge SHA256SUMS, upload, and publish the Release
+./scripts/release-macos.sh v0.5.15
 ```

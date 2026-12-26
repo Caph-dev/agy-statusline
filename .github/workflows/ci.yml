@@ -32,10 +32,13 @@ jobs:
       - name: Installer scripts
         run: |
           bash -n install.sh
+          bash -n scripts/release-macos.sh
           python3 - <<'PY'
           import pathlib, re
+          for name in ("install.sh", "scripts/release-macos.sh"):
+              raw = pathlib.Path(name).read_bytes()
+              assert b"\r" not in raw, f"{name} must use LF line endings"
           sh = pathlib.Path("install.sh").read_bytes()
-          assert b"\r" not in sh, "install.sh must use LF line endings"
           assert not re.search(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", sh.decode("utf-8")), \
               "install.sh must brace ${var} before non-ASCII chars (macOS bash 3.2)"
           ps_bytes = pathlib.Path("install.ps1").read_bytes()

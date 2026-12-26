@@ -94,13 +94,15 @@ UPDATE_SNAPSHOTS=1 cargo test snapshot
 ## CI 与发版流程
 
 - **`.github/workflows/ci.yml`**：推送到 `main` 或提 PR 时执行格式检查、JS 语法检查、JSON 清单检查，并在 Windows、Linux 平台运行 `cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --locked`（macOS 侧在本地运行）。
-- **`.github/workflows/release.yml`**：推送 `v*` 标签后自动校验版本号一致（标签、`Cargo.toml`、`plugin.json` 三处必须相同，且 `CHANGELOG.md` 包含对应版本变更），构建 macOS 通用二进制（`aarch64` + `x86_64`）与 Windows x64 二进制，打包生成 `SHA256SUMS`，并自动提取 `CHANGELOG.md` 对应章节作为 GitHub Release 正文。
+- **`.github/workflows/release.yml`**：推送 `v*` 标签后自动校验版本号一致（标签、`Cargo.toml`、`plugin.json` 三处必须相同，且 `CHANGELOG.md` 包含对应版本变更），在云端构建 Windows x64 二进制并打包，提取 `CHANGELOG.md` 对应章节创建 **Draft** GitHub Release。macOS 侧打包与最终发版通过本机运行 `./scripts/release-macos.sh vX.Y.Z` 完成（自动合并 `SHA256SUMS` 并取消草稿正式发布）。
 
 发布新版本：
 
 ```bash
-# 1. 在 CHANGELOG.md 中补充目标版本（如 v0.4.0）的变更记录
-# 2. 将 Cargo.toml、Cargo.lock 与 plugin.json 的 version 改为目标版本并提交
-# 3. 打标签并推送，触发 Release 工作流
-git tag v0.4.0 && git push origin v0.4.0
+# 1. 在 CHANGELOG.md 中补充目标版本（如 v0.5.15）的变更记录
+# 2. 将 Cargo.toml、Cargo.lock、plugin.json 与 data/meta.json 的 version 改为目标版本并提交
+# 3. 打标签并推送，触发云端 Windows 构建并创建 Draft Release
+git tag -a v0.5.15 -m "v0.5.15" && git push origin main && git push origin v0.5.15
+# 4. 在 macOS 本机打包上传并合并 SHA256SUMS 后正式发布 Release
+./scripts/release-macos.sh v0.5.15
 ```
